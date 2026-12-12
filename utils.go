@@ -135,18 +135,22 @@ func nrgbaView(img image.Image) *image.NRGBA {
 	return nil
 }
 
+// unit[i] is i/255, a channel value as a fraction.
+var unit = func() (t [256]float64) {
+	for i := range t {
+		t[i] = float64(i) / 255
+	}
+	return t
+}()
+
 // rgbToHSL converts a color from RGB to HSL.
 func rgbToHSL(r, g, b uint8) (float64, float64, float64) {
-	rr := float64(r) / 255
-	gg := float64(g) / 255
-	bb := float64(b) / 255
-
-	hi := max(rr, gg, bb)
-	lo := min(rr, gg, bb)
+	top, bottom := max(r, g, b), min(r, g, b)
+	hi, lo := unit[top], unit[bottom]
 
 	l := (hi + lo) / 2
 
-	if hi == lo {
+	if top == bottom {
 		return 0, 0, l
 	}
 
@@ -158,15 +162,16 @@ func rgbToHSL(r, g, b uint8) (float64, float64, float64) {
 		s = d / (hi + lo)
 	}
 
-	switch hi {
-	case rr:
+	rr, gg, bb := unit[r], unit[g], unit[b]
+	switch top {
+	case r:
 		h = (gg - bb) / d
 		if g < b {
 			h += 6
 		}
-	case gg:
+	case g:
 		h = (bb-rr)/d + 2
-	case bb:
+	default:
 		h = (rr-gg)/d + 4
 	}
 	h /= 6
