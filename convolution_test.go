@@ -2,6 +2,7 @@ package imaging
 
 import (
 	"image"
+	"slices"
 	"testing"
 )
 
@@ -296,10 +297,8 @@ func TestNormalizeKernel(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			normalizeKernel(tc.kernel)
-			for i := range tc.kernel {
-				if tc.kernel[i] != tc.want[i] {
-					t.Fatalf("got kernel %v want %v", tc.kernel, tc.want)
-				}
+			if !slices.Equal(tc.kernel, tc.want) {
+				t.Fatalf("got kernel %v want %v", tc.kernel, tc.want)
 			}
 		})
 	}

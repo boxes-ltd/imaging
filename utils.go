@@ -2,18 +2,17 @@ package imaging
 
 import (
 	"image"
-	"math"
 	"runtime"
 	"sync"
 	"sync/atomic"
 )
 
-var maxProcs int64
+var maxProcs atomic.Int64
 
 // SetMaxProcs limits the number of concurrent processing goroutines to the given value.
 // A value <= 0 clears the limit.
 func SetMaxProcs(value int) {
-	atomic.StoreInt64(&maxProcs, int64(value))
+	maxProcs.Store(int64(value))
 }
 
 // parallel processes the data in separate goroutines.
@@ -23,13 +22,9 @@ func parallel(start, stop int, fn func(<-chan int)) {
 		return
 	}
 
-	procs := runtime.GOMAXPROCS(0)
-	limit := int(atomic.LoadInt64(&maxProcs))
-	if procs > limit && limit > 0 {
-		procs = limit
-	}
-	if procs > count {
-		procs = count
+	procs := min(runtime.GOMAXPROCS(0), count)
+	if limit := int(maxProcs.Load()); limit > 0 {
+		procs = min(procs, limit)
 	}
 
 	c := make(chan int, count)
@@ -38,8 +33,9 @@ func parallel(start, stop int, fn func(<-chan int)) {
 	}
 	close(c)
 
+	// Not wg.Go: it wraps the closure in a second one, an extra allocation per goroutine.
 	var wg sync.WaitGroup
-	for i := 0; i < procs; i++ {
+	for range procs {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -59,14 +55,7 @@ func absint(i int) int {
 
 // clamp rounds and clamps float64 value to fit into uint8.
 func clamp(x float64) uint8 {
-	v := int64(x + 0.5)
-	if v > 255 {
-		return 255
-	}
-	if v > 0 {
-		return uint8(v)
-	}
-	return 0
+	return uint8(min(max(int64(x+0.5), 0), 255))
 }
 
 func reverse(pix []uint8) {
@@ -104,24 +93,24 @@ func rgbToHSL(r, g, b uint8) (float64, float64, float64) {
 	gg := float64(g) / 255
 	bb := float64(b) / 255
 
-	max := math.Max(rr, math.Max(gg, bb))
-	min := math.Min(rr, math.Min(gg, bb))
+	hi := max(rr, gg, bb)
+	lo := min(rr, gg, bb)
 
-	l := (max + min) / 2
+	l := (hi + lo) / 2
 
-	if max == min {
+	if hi == lo {
 		return 0, 0, l
 	}
 
 	var h, s float64
-	d := max - min
+	d := hi - lo
 	if l > 0.5 {
-		s = d / (2 - max - min)
+		s = d / (2 - hi - lo)
 	} else {
-		s = d / (max + min)
+		s = d / (hi + lo)
 	}
 
-	switch max {
+	switch hi {
 	case rr:
 		h = (gg - bb) / d
 		if g < b {

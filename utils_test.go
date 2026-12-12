@@ -78,7 +78,7 @@ func parallelVisitsOnce(start, stop int) bool {
 func TestSetMaxProcs(t *testing.T) {
 	for _, p := range []int{-1, 0, 10} {
 		SetMaxProcs(p)
-		if int(atomic.LoadInt64(&maxProcs)) != p {
+		if int(maxProcs.Load()) != p {
 			t.Fatalf("test [set max procs %d] failed", p)
 		}
 	}
@@ -155,7 +155,7 @@ func compareBytes(a, b []uint8, delta int) bool {
 	if len(a) != len(b) {
 		return false
 	}
-	for i := 0; i < len(a); i++ {
+	for i := range a {
 		if absint(int(a[i])-int(b[i])) > delta {
 			return false
 		}

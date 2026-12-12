@@ -21,17 +21,11 @@ func precomputeWeights(dstSize, srcSize int, filter ResampleFilter) [][]indexWei
 	out := make([][]indexWeight, dstSize)
 	tmp := make([]indexWeight, 0, dstSize*int(ru+2)*2)
 
-	for v := 0; v < dstSize; v++ {
+	for v := range dstSize {
 		fu := (float64(v)+0.5)*du - 0.5
 
-		begin := int(math.Ceil(fu - ru))
-		if begin < 0 {
-			begin = 0
-		}
-		end := int(math.Floor(fu + ru))
-		if end > srcSize-1 {
-			end = srcSize - 1
-		}
+		begin := max(int(math.Ceil(fu-ru)), 0)
+		end := min(int(math.Floor(fu+ru)), srcSize-1)
 
 		var sum float64
 		for u := begin; u <= end; u++ {
@@ -79,11 +73,11 @@ func Resize(img image.Image, width, height int, filter ResampleFilter) *image.NR
 	// If new width or height is 0 then preserve aspect ratio, minimum 1px.
 	if dstW == 0 {
 		tmpW := float64(dstH) * float64(srcW) / float64(srcH)
-		dstW = int(math.Max(1.0, math.Floor(tmpW+0.5)))
+		dstW = int(max(1, math.Floor(tmpW+0.5)))
 	}
 	if dstH == 0 {
 		tmpH := float64(dstW) * float64(srcH) / float64(srcW)
-		dstH = int(math.Max(1.0, math.Floor(tmpH+0.5)))
+		dstH = int(max(1, math.Floor(tmpH+0.5)))
 	}
 
 	if srcW == dstW && srcH == dstH {
@@ -185,7 +179,7 @@ func resizeNearest(img image.Image, width, height int) *image.NRGBA {
 			for y := range ys {
 				srcY := int((float64(y) + 0.5) * dy)
 				dstOff := y * dst.Stride
-				for x := 0; x < width; x++ {
+				for x := range width {
 					srcX := int((float64(x) + 0.5) * dx)
 					src.scan(srcX, srcY, srcX+1, srcY+1, dst.Pix[dstOff:dstOff+4])
 					dstOff += 4
@@ -199,7 +193,7 @@ func resizeNearest(img image.Image, width, height int) *image.NRGBA {
 				srcY := int((float64(y) + 0.5) * dy)
 				srcOff0 := srcY * src.Stride
 				dstOff := y * dst.Stride
-				for x := 0; x < width; x++ {
+				for x := range width {
 					srcX := int((float64(x) + 0.5) * dx)
 					srcOff := srcOff0 + srcX*4
 					copy(dst.Pix[dstOff:dstOff+4], src.Pix[srcOff:srcOff+4])
@@ -299,10 +293,10 @@ func cropAndResize(img image.Image, width, height int, anchor Anchor, filter Res
 	var tmp *image.NRGBA
 	if srcAspectRatio < dstAspectRatio {
 		cropH := float64(srcW) * float64(dstH) / float64(dstW)
-		tmp = CropAnchor(img, srcW, int(math.Max(1, cropH)+0.5), anchor)
+		tmp = CropAnchor(img, srcW, int(max(1, cropH)+0.5), anchor)
 	} else {
 		cropW := float64(srcH) * float64(dstW) / float64(dstH)
-		tmp = CropAnchor(img, int(math.Max(1, cropW)+0.5), srcH, anchor)
+		tmp = CropAnchor(img, int(max(1, cropW)+0.5), srcH, anchor)
 	}
 
 	return Resize(tmp, dstW, dstH, filter)

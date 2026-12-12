@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"image"
 	"image/color"
-	"math"
 )
 
 // New creates a new image with the specified width and height, and fills it with the specified color.
@@ -185,7 +184,7 @@ func PasteCenter(background, img image.Image) *image.NRGBA {
 //	// Blend two opaque images of the same size.
 //	dstImage := imaging.Overlay(imageOne, imageTwo, image.Pt(0, 0), 0.5)
 func Overlay(background, img image.Image, pos image.Point, opacity float64) *image.NRGBA {
-	opacity = math.Min(math.Max(opacity, 0.0), 1.0) // Ensure 0.0 <= opacity <= 1.0.
+	opacity = min(max(opacity, 0), 1)
 	dst := Clone(background)
 	pos = pos.Sub(background.Bounds().Min)
 	pasteRect := image.Rectangle{Min: pos, Max: pos.Add(img.Bounds().Size())}
@@ -204,7 +203,7 @@ func Overlay(background, img image.Image, pos image.Point, opacity float64) *ima
 			src.scan(x1, y1, x2, y2, scanLine)
 			i := y*dst.Stride + interRect.Min.X*4
 			j := 0
-			for x := interRect.Min.X; x < interRect.Max.X; x++ {
+			for range interRect.Dx() {
 				d := dst.Pix[i : i+4 : i+4]
 				r1 := float64(d[0])
 				g1 := float64(d[1])
@@ -226,7 +225,7 @@ func Overlay(background, img image.Image, pos image.Point, opacity float64) *ima
 				d[0] = uint8(r1*coef1 + r2*coef2)
 				d[1] = uint8(g1*coef1 + g2*coef2)
 				d[2] = uint8(b1*coef1 + b2*coef2)
-				d[3] = uint8(math.Min(a1+a2*opacity*(255-a1)/255, 255))
+				d[3] = uint8(min(a1+a2*opacity*(255-a1)/255, 255))
 
 				i += 4
 				j += 4

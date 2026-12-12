@@ -2,6 +2,7 @@ package imaging
 
 import (
 	"image"
+	"math"
 )
 
 // ConvolveOptions are convolution parameters.
@@ -72,23 +73,11 @@ func convolve(img image.Image, kernel []float64, options *ConvolveOptions) *imag
 
 	parallel(0, h, func(ys <-chan int) {
 		for y := range ys {
-			for x := 0; x < w; x++ {
+			for x := range w {
 				var r, g, b float64
 				for _, c := range coefs {
-					ix := x + c.x
-					if ix < 0 {
-						ix = 0
-					} else if ix >= w {
-						ix = w - 1
-					}
-
-					iy := y + c.y
-					if iy < 0 {
-						iy = 0
-					} else if iy >= h {
-						iy = h - 1
-					}
-
+					ix := min(max(x+c.x, 0), w-1)
+					iy := min(max(y+c.y, 0), h-1)
 					off := iy*src.Stride + ix*4
 					s := src.Pix[off : off+3 : off+3]
 					r += float64(s[0]) * c.k
@@ -97,15 +86,7 @@ func convolve(img image.Image, kernel []float64, options *ConvolveOptions) *imag
 				}
 
 				if options.Abs {
-					if r < 0 {
-						r = -r
-					}
-					if g < 0 {
-						g = -g
-					}
-					if b < 0 {
-						b = -b
-					}
+					r, g, b = math.Abs(r), math.Abs(g), math.Abs(b)
 				}
 
 				if options.Bias != 0 {
