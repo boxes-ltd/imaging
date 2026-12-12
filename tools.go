@@ -141,7 +141,7 @@ func Paste(background, img image.Image, pos image.Point) *image.NRGBA {
 	if interRect.Empty() {
 		return Clone(background)
 	}
-	if interRect.Eq(full) {
+	if pasteRect.Eq(full) {
 		return Clone(img)
 	}
 
