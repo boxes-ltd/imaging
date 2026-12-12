@@ -1,6 +1,7 @@
 package imaging
 
 import (
+	"bufio"
 	"encoding/binary"
 	"errors"
 	"image"
@@ -59,6 +60,22 @@ func Decode(r io.Reader, opts ...DecodeOption) (image.Image, error) {
 	if !cfg.autoOrientation {
 		img, _, err := image.Decode(r)
 		return img, err
+	}
+
+	// A seekable reader can be read for the orientation and rewound, without a pipe and a goroutine.
+	if rs, ok := r.(io.ReadSeeker); ok {
+		if pos, err := rs.Seek(0, io.SeekCurrent); err == nil {
+			// Buffered, because readOrientation reads a few bytes at a time and a file would make a syscall each.
+			orient := readOrientation(bufio.NewReader(rs))
+			if _, err := rs.Seek(pos, io.SeekStart); err != nil {
+				return nil, err
+			}
+			img, _, err := image.Decode(rs)
+			if err != nil {
+				return nil, err
+			}
+			return fixOrientation(img, orient), nil
+		}
 	}
 
 	var orient orientation
@@ -220,13 +237,15 @@ func Encode(w io.Writer, img image.Image, format Format, opts ...EncodeOption) e
 
 	switch format {
 	case JPEG:
-		if nrgba, ok := img.(*image.NRGBA); ok && nrgba.Opaque() {
-			rgba := &image.RGBA{
-				Pix:    nrgba.Pix,
-				Stride: nrgba.Stride,
-				Rect:   nrgba.Rect,
+		if nrgba, ok := img.(*image.NRGBA); ok {
+			b := nrgba.Rect
+			switch {
+			case nrgba.Opaque():
+				img = &image.RGBA{Pix: nrgba.Pix, Stride: nrgba.Stride, Rect: b}
+			case b.Dx()*b.Dy() <= premultiplyMaxPixels && max(b.Dx(), b.Dy()) < 1<<16:
+				// Bigger images stream through At instead of holding a full copy; jpeg rejects sides of 1<<16+.
+				img = premultiplied(nrgba)
 			}
-			return jpeg.Encode(w, rgba, &jpeg.Options{Quality: cfg.jpegQuality})
 		}
 		return jpeg.Encode(w, img, &jpeg.Options{Quality: cfg.jpegQuality})
 
@@ -330,11 +349,13 @@ func readOrientation(r io.Reader) orientation {
 		if marker>>8 != 0xff {
 			return orientationUnspecified // Invalid JPEG marker.
 		}
-		if marker == markerAPP1 {
-			break
-		}
 		if size < 2 {
 			return orientationUnspecified // Invalid block size.
+		}
+		if marker == markerAPP1 {
+			// EXIF lives inside the APP1 block; never read past it, whatever its offsets say.
+			r = io.LimitReader(r, int64(size-2))
+			break
 		}
 		if _, err := io.CopyN(io.Discard, r, int64(size-2)); err != nil {
 			return orientationUnspecified
@@ -438,4 +459,30 @@ func fixOrientation(img image.Image, o orientation) image.Image {
 		img = Transverse(img)
 	}
 	return img
+}
+
+// premultiplyMaxPixels caps the full RGBA copy JPEG encoding makes of a translucent NRGBA (64 MiB).
+const premultiplyMaxPixels = 1 << 24
+
+// premultiplied converts img with color.NRGBA's own RGBA arithmetic, so jpeg.Encode takes its RGBA fast path
+// instead of calling At per pixel, and encodes the same bytes.
+func premultiplied(img *image.NRGBA) *image.RGBA {
+	dst := image.NewRGBA(img.Rect)
+	w4 := img.Rect.Dx() * 4
+	parallel(0, img.Rect.Dy(), func(q *indices) {
+		for y, ok := q.Next(); ok; y, ok = q.Next() {
+			s := img.Pix[y*img.Stride : y*img.Stride+w4]
+			d := dst.Pix[y*dst.Stride : y*dst.Stride+w4]
+			for i := 0; i < w4; i += 4 {
+				a := uint32(s[i+3])
+				for c := i; c < i+3; c++ {
+					v := uint32(s[c])
+					v |= v << 8
+					d[c] = uint8(v * a / 0xff >> 8)
+				}
+				d[i+3] = s[i+3]
+			}
+		}
+	})
+	return dst
 }

@@ -8,6 +8,7 @@ import (
 	"image/draw"
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 )
@@ -94,8 +95,8 @@ func BenchmarkParallel(b *testing.B) {
 		b.Run(fmt.Sprint(n), func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				parallel(0, n, func(is <-chan int) {
-					for range is {
+				parallel(0, n, func(q *indices) {
+					for _, ok := q.Next(); ok; _, ok = q.Next() {
 					}
 				})
 			}
@@ -147,6 +148,16 @@ func BenchmarkDecode(b *testing.B) {
 			}
 		})
 	}
+	for _, file := range []string{"testdata/branches.jpg", "testdata/orientation_6.jpg"} {
+		b.Run("OpenAutoOrientation/"+filepath.Base(file), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := Open(file, AutoOrientation(true)); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }
 
 // BenchmarkOps runs the main operations on inputs other than the JPEG used by the older benchmarks.
@@ -165,7 +176,11 @@ func BenchmarkOps(b *testing.B) {
 		{"Blur(3)", []string{"NRGBA"}, func(img image.Image) any { return Blur(img, 3) }},
 		{"Blur(10)", []string{"NRGBA"}, func(img image.Image) any { return Blur(img, 10) }},
 		{"Sharpen(3)", []string{"NRGBA"}, func(img image.Image) any { return Sharpen(img, 3) }},
-		{"Convolve3x3", []string{"NRGBA"}, func(img image.Image) any { return Convolve3x3(img, edge, nil) }},
+		{
+			"Convolve3x3",
+			[]string{"NRGBA", "RGBAOpaque"},
+			func(img image.Image) any { return Convolve3x3(img, edge, nil) },
+		},
 		{"Convolve5x5", []string{"NRGBA"}, func(img image.Image) any {
 			return Convolve5x5(img, k5, &ConvolveOptions{Normalize: true})
 		}},
@@ -189,7 +204,11 @@ func BenchmarkOps(b *testing.B) {
 		{"Fill", []string{"NRGBA"}, func(img image.Image) any { return Fill(img, 200, 200, Center, Lanczos) }},
 		{"Rotate90", []string{"NRGBA"}, func(img image.Image) any { return Rotate90(img) }},
 		{"Transpose", []string{"NRGBA"}, func(img image.Image) any { return Transpose(img) }},
-		{"Rotate(30)", []string{"NRGBA"}, func(img image.Image) any { return Rotate(img, 30, image.Transparent) }},
+		{
+			"Rotate(30)",
+			[]string{"NRGBA", "RGBAOpaque"},
+			func(img image.Image) any { return Rotate(img, 30, image.Transparent) },
+		},
 		{"Clone", []string{"RGBAOpaque", "CMYK", "NYCbCrA"}, func(img image.Image) any { return Clone(img) }},
 	}
 	for _, op := range ops {

@@ -163,6 +163,8 @@ func pinSources() []pinSource {
 	}
 	srcs = append(srcs, pinSource{"paletted", paletted})
 
+	srcs = append(srcs, pinSource{"customType", pinWrapped{nrgba}})
+
 	// Crops of the decoded test images keep the race and coverage run fast.
 	sub := func(img image.Image, r image.Rectangle) image.Image {
 		return img.(interface {
@@ -176,6 +178,9 @@ func pinSources() []pinSource {
 		pinSource{"flowersSmallPNGSub", sub(testdataFlowersSmallPNG, image.Rect(51, 33, 140, 111))},
 	)
 }
+
+// pinWrapped is an image type the scanner doesn't know, so it takes the generic At path.
+type pinWrapped struct{ *image.NRGBA }
 
 // pinOverlay is a small translucent image for Paste and Overlay.
 func pinOverlay() *image.NRGBA {

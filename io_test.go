@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/color/palette"
 	"image/draw"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"os"
@@ -162,6 +163,34 @@ func TestOpenSave(t *testing.T) {
 	}
 }
 
+func TestEncodeJPEGMatchesStdlib(t *testing.T) {
+	translucent := pinOverlay()
+	opaque := Clone(translucent)
+	for i := 3; i < len(opaque.Pix); i += 4 {
+		opaque.Pix[i] = 0xff
+	}
+	big := Clone(testdataFlowersSmallPNG)
+	for i := 3; i < len(big.Pix); i += 4 {
+		big.Pix[i] = uint8(i * 7)
+	}
+	sub := big.SubImage(image.Rect(17, 9, 130, 101)).(*image.NRGBA)
+
+	for name, img := range map[string]*image.NRGBA{"translucent": translucent, "opaque": opaque, "big": big, "sub": sub} {
+		for _, quality := range []int{75, 93} {
+			var got, want bytes.Buffer
+			if err := Encode(&got, img, JPEG, JPEGQuality(quality)); err != nil {
+				t.Fatalf("%s q%d: Encode: %v", name, quality, err)
+			}
+			if err := jpeg.Encode(&want, img, &jpeg.Options{Quality: quality}); err != nil {
+				t.Fatalf("%s q%d: jpeg.Encode: %v", name, quality, err)
+			}
+			if !bytes.Equal(got.Bytes(), want.Bytes()) {
+				t.Errorf("%s q%d: Encode output differs from jpeg.Encode", name, quality)
+			}
+		}
+	}
+}
+
 func TestFormats(t *testing.T) {
 	formatNames := map[Format]string{
 		JPEG:       "JPEG",
@@ -248,6 +277,41 @@ func TestReadOrientation(t *testing.T) {
 			t.Fatalf("%q: got orientation %d want %d", tc.path, orient, tc.orient)
 		}
 	}
+}
+
+func TestReadOrientationStaysInAPP1(t *testing.T) {
+	head := []byte{
+		0xff, 0xd8, // SOI
+		0xff, 0xe1, 0x00, 0x10, // APP1, 16 bytes including the size
+		'E', 'x', 'i', 'f', 0, 0,
+		'I', 'I', 0x2a, 0x00, // little-endian TIFF header
+		0xf0, 0xff, 0xff, 0xff, // an IFD offset of nearly 4 GB, far past the block
+	}
+	r := &countingReader{r: io.MultiReader(bytes.NewReader(head), zeroReader{})}
+	if got := readOrientation(r); got != orientationUnspecified {
+		t.Fatalf("got orientation %d want unspecified", got)
+	}
+	if r.n > 1<<16 {
+		t.Fatalf("read %d bytes for an APP1 block of 16", r.n)
+	}
+}
+
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
 }
 
 func TestReadOrientationFails(t *testing.T) {
@@ -418,9 +482,52 @@ func TestAutoOrientation(t *testing.T) {
 		if !bytes.Equal(imgBW, origBW) {
 			t.Fatalf("%s: got bw data %v want %v", tc.path, imgBW, origBW)
 		}
+
+		// A reader that can't seek takes the streaming path, which must decode the same image.
+		data, err := os.ReadFile(tc.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		streamed, err := Decode(struct{ io.Reader }{bytes.NewReader(data)}, AutoOrientation(true))
+		if err != nil {
+			t.Fatalf("%s: streamed decode: %v", tc.path, err)
+		}
+		if !compareNRGBA(Clone(streamed), Clone(img), 0) {
+			t.Fatalf("%s: streamed decode differs from seekable decode", tc.path)
+		}
 	}
 
 	if _, err := Decode(strings.NewReader("invalid data"), AutoOrientation(true)); err == nil {
 		t.Fatal("expected error got nil")
 	}
+	if _, err := Decode(struct{ io.Reader }{strings.NewReader("invalid data")}, AutoOrientation(true)); err == nil {
+		t.Fatal("streamed: expected error got nil")
+	}
+
+	data, err := os.ReadFile("testdata/orientation_6.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Decode(&failingSeeker{bytes.NewReader(data), 0}, AutoOrientation(true)); err != nil {
+		t.Fatalf("a reader that can't report its position should stream instead: %v", err)
+	}
+	if _, err := Decode(&failingSeeker{bytes.NewReader(data), 1}, AutoOrientation(true)); !errors.Is(err, errSeek) {
+		t.Fatalf("got error %v want errSeek when rewinding fails", err)
+	}
+}
+
+var errSeek = errors.New("seek failed")
+
+// failingSeeker fails every Seek after the first okSeeks.
+type failingSeeker struct {
+	*bytes.Reader
+	okSeeks int
+}
+
+func (s *failingSeeker) Seek(offset int64, whence int) (int64, error) {
+	if s.okSeeks == 0 {
+		return 0, errSeek
+	}
+	s.okSeeks--
+	return s.Reader.Seek(offset, whence)
 }

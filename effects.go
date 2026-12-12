@@ -35,18 +35,18 @@ func blurHorizontal(img image.Image, kernel []float64) *image.NRGBA {
 	dst := image.NewNRGBA(image.Rect(0, 0, src.w, src.h))
 	radius := len(kernel) - 1
 
-	parallel(0, src.h, func(ys <-chan int) {
+	parallel(0, src.h, func(q *indices) {
 		scanLine := make([]uint8, src.w*4)
 		scanLineF := make([]float64, len(scanLine))
-		for y := range ys {
+		for y, ok := q.Next(); ok; y, ok = q.Next() {
 			src.scan(0, y, src.w, y+1, scanLine)
 			for i, v := range scanLine {
 				scanLineF[i] = float64(v)
 			}
 			for x := range src.w {
-				lo, hi := max(x-radius, 0), min(x+radius, src.w-1)
+				first, last := max(x-radius, 0), min(x+radius, src.w-1)
 				var r, g, b, a, wsum float64
-				for ix := lo; ix <= hi; ix++ {
+				for ix := first; ix <= last; ix++ {
 					i := ix * 4
 					weight := kernel[absint(x-ix)]
 					wsum += weight
@@ -78,18 +78,18 @@ func blurVertical(img image.Image, kernel []float64) *image.NRGBA {
 	dst := image.NewNRGBA(image.Rect(0, 0, src.w, src.h))
 	radius := len(kernel) - 1
 
-	parallel(0, src.w, func(xs <-chan int) {
+	parallel(0, src.w, func(q *indices) {
 		scanLine := make([]uint8, src.h*4)
 		scanLineF := make([]float64, len(scanLine))
-		for x := range xs {
+		for x, ok := q.Next(); ok; x, ok = q.Next() {
 			src.scan(x, 0, x+1, src.h, scanLine)
 			for i, v := range scanLine {
 				scanLineF[i] = float64(v)
 			}
 			for y := range src.h {
-				lo, hi := max(y-radius, 0), min(y+radius, src.h-1)
+				first, last := max(y-radius, 0), min(y+radius, src.h-1)
 				var r, g, b, a, wsum float64
-				for iy := lo; iy <= hi; iy++ {
+				for iy := first; iy <= last; iy++ {
 					i := iy * 4
 					weight := kernel[absint(y-iy)]
 					wsum += weight
@@ -131,9 +131,9 @@ func Sharpen(img image.Image, sigma float64) *image.NRGBA {
 	dst := image.NewNRGBA(image.Rect(0, 0, src.w, src.h))
 	blurred := Blur(img, sigma)
 
-	parallel(0, src.h, func(ys <-chan int) {
+	parallel(0, src.h, func(q *indices) {
 		scanLine := make([]uint8, src.w*4)
-		for y := range ys {
+		for y, ok := q.Next(); ok; y, ok = q.Next() {
 			src.scan(0, y, src.w, y+1, scanLine)
 			j := y * dst.Stride
 			for _, v := range scanLine {
