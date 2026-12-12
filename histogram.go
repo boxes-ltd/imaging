@@ -26,27 +26,27 @@ func Histogram(img image.Image) [256]float64 {
 		for y := range ys {
 			src.scan(0, y, src.w, y+1, scanLine)
 			i := 0
-			for x := 0; x < src.w; x++ {
+			for range src.w {
 				s := scanLine[i : i+3 : i+3]
 				r := s[0]
 				g := s[1]
 				b := s[2]
-				y := 0.299*float32(r) + 0.587*float32(g) + 0.114*float32(b)
-				tmpHistogram[int(y+0.5)]++
+				lum := 0.299*float32(r) + 0.587*float32(g) + 0.114*float32(b)
+				tmpHistogram[int(lum+0.5)]++
 				tmpTotal++
 				i += 4
 			}
 		}
 		mu.Lock()
-		for i := 0; i < 256; i++ {
-			histogram[i] += tmpHistogram[i]
+		for i, c := range tmpHistogram {
+			histogram[i] += c
 		}
 		total += tmpTotal
 		mu.Unlock()
 	})
 
-	for i := 0; i < 256; i++ {
-		histogram[i] = histogram[i] / total
+	for i := range histogram {
+		histogram[i] /= total
 	}
 	return histogram
 }

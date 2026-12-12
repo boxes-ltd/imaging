@@ -14,16 +14,16 @@ func Grayscale(img image.Image) *image.NRGBA {
 		for y := range ys {
 			i := y * dst.Stride
 			src.scan(0, y, src.w, y+1, dst.Pix[i:i+src.w*4])
-			for x := 0; x < src.w; x++ {
+			for range src.w {
 				d := dst.Pix[i : i+3 : i+3]
 				r := d[0]
 				g := d[1]
 				b := d[2]
 				f := 0.299*float64(r) + 0.587*float64(g) + 0.114*float64(b)
-				y := uint8(f + 0.5)
-				d[0] = y
-				d[1] = y
-				d[2] = y
+				gray := uint8(f + 0.5)
+				d[0] = gray
+				d[1] = gray
+				d[2] = gray
 				i += 4
 			}
 		}
@@ -39,7 +39,7 @@ func Invert(img image.Image) *image.NRGBA {
 		for y := range ys {
 			i := y * dst.Stride
 			src.scan(0, y, src.w, y+1, dst.Pix[i:i+src.w*4])
-			for x := 0; x < src.w; x++ {
+			for range src.w {
 				d := dst.Pix[i : i+3 : i+3]
 				d[0] = 255 - d[0]
 				d[1] = 255 - d[1]
@@ -66,15 +66,12 @@ func AdjustSaturation(img image.Image, percentage float64) *image.NRGBA {
 		return Clone(img)
 	}
 
-	percentage = math.Min(math.Max(percentage, -100), 100)
+	percentage = min(max(percentage, -100), 100)
 	multiplier := 1 + percentage/100
 
 	return AdjustFunc(img, func(c color.NRGBA) color.NRGBA {
 		h, s, l := rgbToHSL(c.R, c.G, c.B)
-		s *= multiplier
-		if s > 1 {
-			s = 1
-		}
+		s = min(s*multiplier, 1)
 		r, g, b := hslToRGB(h, s, l)
 		return color.NRGBA{r, g, b, c.A}
 	})
@@ -121,11 +118,11 @@ func AdjustContrast(img image.Image, percentage float64) *image.NRGBA {
 		return Clone(img)
 	}
 
-	percentage = math.Min(math.Max(percentage, -100.0), 100.0)
+	percentage = min(max(percentage, -100), 100)
 	lut := make([]uint8, 256)
 
 	v := (100.0 + percentage) / 100.0
-	for i := 0; i < 256; i++ {
+	for i := range 256 {
 		switch {
 		case 0 <= v && v <= 1:
 			lut[i] = clamp((0.5 + (float64(i)/255.0-0.5)*v) * 255.0)
@@ -152,11 +149,11 @@ func AdjustBrightness(img image.Image, percentage float64) *image.NRGBA {
 		return Clone(img)
 	}
 
-	percentage = math.Min(math.Max(percentage, -100.0), 100.0)
+	percentage = min(max(percentage, -100), 100)
 	lut := make([]uint8, 256)
 
 	shift := 255.0 * percentage / 100.0
-	for i := 0; i < 256; i++ {
+	for i := range 256 {
 		lut[i] = clamp(float64(i) + shift)
 	}
 
@@ -175,10 +172,10 @@ func AdjustGamma(img image.Image, gamma float64) *image.NRGBA {
 		return Clone(img)
 	}
 
-	e := 1.0 / math.Max(gamma, 0.0001)
+	e := 1.0 / max(gamma, 0.0001)
 	lut := make([]uint8, 256)
 
-	for i := 0; i < 256; i++ {
+	for i := range 256 {
 		lut[i] = clamp(math.Pow(float64(i)/255.0, e) * 255.0)
 	}
 
@@ -201,23 +198,23 @@ func AdjustSigmoid(img image.Image, midpoint, factor float64) *image.NRGBA {
 	}
 
 	lut := make([]uint8, 256)
-	a := math.Min(math.Max(midpoint, 0.0), 1.0)
+	a := min(max(midpoint, 0), 1)
 	b := math.Abs(factor)
 	sig0 := sigmoid(a, b, 0)
 	sig1 := sigmoid(a, b, 1)
 	e := 1.0e-6
 
 	if factor > 0 {
-		for i := 0; i < 256; i++ {
+		for i := range 256 {
 			x := float64(i) / 255.0
 			sigX := sigmoid(a, b, x)
 			f := (sigX - sig0) / (sig1 - sig0)
 			lut[i] = clamp(f * 255.0)
 		}
 	} else {
-		for i := 0; i < 256; i++ {
+		for i := range 256 {
 			x := float64(i) / 255.0
-			arg := math.Min(math.Max((sig1-sig0)*x+sig0, e), 1.0-e)
+			arg := min(max((sig1-sig0)*x+sig0, e), 1.0-e)
 			f := a - math.Log(1.0/arg-1.0)/b
 			lut[i] = clamp(f * 255.0)
 		}
@@ -239,7 +236,7 @@ func adjustLUT(img image.Image, lut []uint8) *image.NRGBA {
 		for y := range ys {
 			i := y * dst.Stride
 			src.scan(0, y, src.w, y+1, dst.Pix[i:i+src.w*4])
-			for x := 0; x < src.w; x++ {
+			for range src.w {
 				d := dst.Pix[i : i+3 : i+3]
 				d[0] = lut[d[0]]
 				d[1] = lut[d[1]]
@@ -259,10 +256,7 @@ func adjustLUT(img image.Image, lut []uint8) *image.NRGBA {
 //		srcImage,
 //		func(c color.NRGBA) color.NRGBA {
 //			// Shift the red channel by 16.
-//			r := int(c.R) + 16
-//			if r > 255 {
-//				r = 255
-//			}
+//			r := min(int(c.R)+16, 255)
 //			return color.NRGBA{uint8(r), c.G, c.B, c.A}
 //		}
 //	)
@@ -273,7 +267,7 @@ func AdjustFunc(img image.Image, fn func(c color.NRGBA) color.NRGBA) *image.NRGB
 		for y := range ys {
 			i := y * dst.Stride
 			src.scan(0, y, src.w, y+1, dst.Pix[i:i+src.w*4])
-			for x := 0; x < src.w; x++ {
+			for range src.w {
 				d := dst.Pix[i : i+4 : i+4]
 				r := d[0]
 				g := d[1]

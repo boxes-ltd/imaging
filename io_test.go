@@ -49,14 +49,8 @@ type quantizer struct {
 func (q quantizer) Quantize(p color.Palette, m image.Image) color.Palette {
 	pal := make([]color.Color, len(p), cap(p))
 	copy(pal, p)
-	n := cap(p) - len(p)
-	if n > len(q.palette) {
-		n = len(q.palette)
-	}
-	for i := 0; i < n; i++ {
-		pal = append(pal, q.palette[i])
-	}
-	return pal
+	n := min(cap(p)-len(p), len(q.palette))
+	return append(pal, q.palette[:n]...)
 }
 
 func TestOpenSave(t *testing.T) {
@@ -248,6 +242,7 @@ func TestReadOrientation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%q: failed to open: %v", tc.path, err)
 		}
+		t.Cleanup(func() { _ = f.Close() })
 		orient := readOrientation(f)
 		if orient != tc.orient {
 			t.Fatalf("%q: got orientation %d want %d", tc.path, orient, tc.orient)
@@ -391,6 +386,7 @@ func TestAutoOrientation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("os.Open(%q): %v", "testdata/orientation_0.jpg", err)
 	}
+	t.Cleanup(func() { _ = f.Close() })
 	orig, _, err := image.Decode(f)
 	if err != nil {
 		t.Fatalf("image.Decode(%q): %v", "testdata/orientation_0.jpg", err)

@@ -23,7 +23,7 @@ func Blur(img image.Image, sigma float64) *image.NRGBA {
 	radius := int(math.Ceil(sigma * 3.0))
 	kernel := make([]float64, radius+1)
 
-	for i := 0; i <= radius; i++ {
+	for i := range kernel {
 		kernel[i] = gaussianBlurKernel(float64(i), sigma)
 	}
 
@@ -43,17 +43,10 @@ func blurHorizontal(img image.Image, kernel []float64) *image.NRGBA {
 			for i, v := range scanLine {
 				scanLineF[i] = float64(v)
 			}
-			for x := 0; x < src.w; x++ {
-				min := x - radius
-				if min < 0 {
-					min = 0
-				}
-				max := x + radius
-				if max > src.w-1 {
-					max = src.w - 1
-				}
+			for x := range src.w {
+				lo, hi := max(x-radius, 0), min(x+radius, src.w-1)
 				var r, g, b, a, wsum float64
-				for ix := min; ix <= max; ix++ {
+				for ix := lo; ix <= hi; ix++ {
 					i := ix * 4
 					weight := kernel[absint(x-ix)]
 					wsum += weight
@@ -93,17 +86,10 @@ func blurVertical(img image.Image, kernel []float64) *image.NRGBA {
 			for i, v := range scanLine {
 				scanLineF[i] = float64(v)
 			}
-			for y := 0; y < src.h; y++ {
-				min := y - radius
-				if min < 0 {
-					min = 0
-				}
-				max := y + radius
-				if max > src.h-1 {
-					max = src.h - 1
-				}
+			for y := range src.h {
+				lo, hi := max(y-radius, 0), min(y+radius, src.h-1)
 				var r, g, b, a, wsum float64
-				for iy := min; iy <= max; iy++ {
+				for iy := lo; iy <= hi; iy++ {
 					i := iy * 4
 					weight := kernel[absint(y-iy)]
 					wsum += weight
@@ -150,14 +136,8 @@ func Sharpen(img image.Image, sigma float64) *image.NRGBA {
 		for y := range ys {
 			src.scan(0, y, src.w, y+1, scanLine)
 			j := y * dst.Stride
-			for i := 0; i < src.w*4; i++ {
-				val := int(scanLine[i])<<1 - int(blurred.Pix[j])
-				if val < 0 {
-					val = 0
-				} else if val > 0xff {
-					val = 0xff
-				}
-				dst.Pix[j] = uint8(val)
+			for _, v := range scanLine {
+				dst.Pix[j] = uint8(min(max(int(v)<<1-int(blurred.Pix[j]), 0), 0xff))
 				j++
 			}
 		}

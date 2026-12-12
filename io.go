@@ -392,7 +392,7 @@ func readOrientation(r io.Reader) orientation {
 	}
 
 	// Find the orientation tag.
-	for i := 0; i < int(numTags); i++ {
+	for range numTags {
 		var tag uint16
 		if err := binary.Read(r, byteOrder, &tag); err != nil {
 			return orientationUnspecified

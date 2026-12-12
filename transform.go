@@ -166,7 +166,7 @@ func Rotate(img image.Image, angle float64, bgColor color.Color) *image.NRGBA {
 
 	parallel(0, dstH, func(ys <-chan int) {
 		for dstY := range ys {
-			for dstX := 0; dstX < dstW; dstX++ {
+			for dstX := range dstW {
 				xf, yf := rotatePoint(float64(dstX)-dstXOff, float64(dstY)-dstYOff, sin, cos)
 				xf, yf = xf+srcXOff, yf+srcYOff
 				interpolatePoint(dst, dstX, dstY, src, xf, yf, bgColorNRGBA)
@@ -191,10 +191,10 @@ func rotatedSize(w, h int, angle float64) (int, int) {
 	x2, y2 := rotatePoint(float64(w-1), float64(h-1), sin, cos)
 	x3, y3 := rotatePoint(0, float64(h-1), sin, cos)
 
-	minx := math.Min(x1, math.Min(x2, math.Min(x3, 0)))
-	maxx := math.Max(x1, math.Max(x2, math.Max(x3, 0)))
-	miny := math.Min(y1, math.Min(y2, math.Min(y3, 0)))
-	maxy := math.Max(y1, math.Max(y2, math.Max(y3, 0)))
+	minx := min(x1, x2, x3, 0)
+	maxx := max(x1, x2, x3, 0)
+	miny := min(y1, y2, y3, 0)
+	maxy := max(y1, y2, y3, 0)
 
 	neww := maxx - minx + 1
 	if neww-math.Floor(neww) > 0.1 {
@@ -239,9 +239,8 @@ func interpolatePoint(dst *image.NRGBA, dstX, dstY int, src *image.NRGBA, xf, yf
 	}
 
 	var r, g, b, a float64
-	for i := 0; i < 4; i++ {
-		p := points[i]
-		w := weights[i]
+	for k := range points {
+		p, w := points[k], weights[k]
 		if p.In(bounds) {
 			i := p.Y*src.Stride + p.X*4
 			s := src.Pix[i : i+4 : i+4]

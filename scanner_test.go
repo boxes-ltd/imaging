@@ -1,7 +1,6 @@
 package imaging
 
 import (
-	"fmt"
 	"image"
 	"image/color"
 	"image/color/palette"
@@ -91,7 +90,6 @@ func TestScanner(t *testing.T) {
 				s.scan(0, y-r.Min.Y, r.Dx(), y+1-r.Min.Y, buf)
 				wantBuf := readRow(tc.img, y)
 				if !compareBytes(buf, wantBuf, 1) {
-					fmt.Println(tc.img)
 					t.Fatalf("scan horizontal line (y=%d): got %v want %v", y, buf, wantBuf)
 				}
 			}
