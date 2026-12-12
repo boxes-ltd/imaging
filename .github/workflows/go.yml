@@ -13,116 +13,37 @@ concurrency:
 env:
   GOFLAGS: -buildvcs=false
 
+permissions:
+  contents: read
+
 jobs:
-  go-build:
-    runs-on: [ self-hosted, Linux, Docker ]
-    container: golang:1.24-bookworm
-    defaults:
-      run:
-        working-directory: ./go
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: golang:1.24-trixie
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
-          path: 'go'
           fetch-depth: '2'
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - name: Lint
+        uses: golangci/golangci-lint-action@v9
         with:
-          go-version: '1.24.0'
-          cache: true
-          cache-dependency-path: |
-            **/go.sum
-            **/go.mod
+          version: v2.16.0
 
-      - name: Build
-        run: go build -v ./...
+  build-test-coverage:
+    runs-on: ubuntu-latest
+    container: golang:1.24-trixie
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: '2'
 
       - name: Test
-        run: go test -v ./...
+        run: go test -race -v -coverprofile=/tmp/coverage.out ./...
 
       - name: Coverage
-        run: go test -cover ./...
-
-      - name: Convert status to uppercase
-        if: always()
         continue-on-error: true
-        id: status
-        uses: ASzc/change-string-case-action@v6
-        with:
-          string: ${{ job.status }}
-
-      - name: Create Slack description from PR
-        if: always() && github.event_name == 'pull_request'
-        continue-on-error: true
-        id: pr
         run: |
-          echo 'description<<EOF' >> $GITHUB_OUTPUT
-          echo "*${{ github.event.pull_request.title }}*" >> $GITHUB_OUTPUT
-          git show -s --format=%B ${{ github.event.pull_request.head.sha }} >> $GITHUB_OUTPUT
-          echo 'EOF' >> $GITHUB_OUTPUT
-
-      - name: Post build result to Slack
-        if: always()
-        continue-on-error: true
-        id: slack
-        uses: slackapi/slack-github-action@v1.26.0
-        with:
-          payload: |
-            {
-              "text": "GitHub Action <https://github.com/${{ github.repository }}|${{ github.repository }}> ${{ github.workflow }}: *${{ steps.status.outputs.uppercase }}*",
-              "attachments": [
-                {
-                  "color": "${{ job.status == 'success' && '#22bb33' || '#bb2124' }}",
-                  "blocks": [
-                    {   
-                      "type": "section",
-                      "text": {
-                        "type": "mrkdwn",
-                        "text": ${{ toJson(steps.pr.outputs.description || github.event.head_commit.message) }}
-                      }
-                    },
-                    {
-                      "type": "divider"
-                    },
-                    {
-                      "type": "section",
-                      "text": {
-                        "type": "mrkdwn",
-                        "text": "View PR or commit"
-                      },
-                      "accessory": {
-                        "type": "button",
-                        "text": {
-                          "type": "plain_text",
-                          "text": "View"
-                        },
-                        "value": "click_me_123",
-                        "url": "${{ github.event.pull_request.html_url || github.event.head_commit.url }}",
-                        "action_id": "button-action"
-                      }
-                    },
-                    {
-                      "type": "section",
-                      "text": {
-                        "type": "mrkdwn",
-                        "text": "View build logs"
-                      },
-                      "accessory": {
-                        "type": "button",
-                        "text": {
-                          "type": "plain_text",
-                          "text": "View"
-                        },
-                        "value": "click_me_123",
-                        "url": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
-                        "action_id": "button-action"
-                      }
-                    }
-                  ]
-                }
-              ]
-            }
-        env:
-          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
-          SLACK_WEBHOOK_TYPE: INCOMING_WEBHOOK
+          go tool cover -func=/tmp/coverage.out | tail -n 1
+          echo "### Code coverage: **$(go tool cover -func=/tmp/coverage.out | awk '/^total:/ {print $NF}')**" >> "$GITHUB_STEP_SUMMARY"

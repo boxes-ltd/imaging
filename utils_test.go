@@ -322,7 +322,10 @@ func TestRGBToHSL(t *testing.T) {
 		t.Run("", func(t *testing.T) {
 			h, s, l := rgbToHSL(tc.r, tc.g, tc.b)
 			if !compareFloat64(h, tc.h, 0.001) || !compareFloat64(s, tc.s, 0.001) || !compareFloat64(l, tc.l, 0.001) {
-				t.Fatalf("(%d, %d, %d): got (%.3f, %.3f, %.3f) want (%.3f, %.3f, %.3f)", tc.r, tc.g, tc.b, h, s, l, tc.h, tc.s, tc.l)
+				t.Fatalf(
+					"(%d, %d, %d): got (%.3f, %.3f, %.3f) want (%.3f, %.3f, %.3f)",
+					tc.r, tc.g, tc.b, h, s, l, tc.h, tc.s, tc.l,
+				)
 			}
 		})
 	}
@@ -333,7 +336,10 @@ func TestHSLToRGB(t *testing.T) {
 		t.Run("", func(t *testing.T) {
 			r, g, b := hslToRGB(tc.h, tc.s, tc.l)
 			if r != tc.r || g != tc.g || b != tc.b {
-				t.Fatalf("(%.3f, %.3f, %.3f): got (%d, %d, %d) want (%d, %d, %d)", tc.h, tc.s, tc.l, r, g, b, tc.r, tc.g, tc.b)
+				t.Fatalf(
+					"(%.3f, %.3f, %.3f): got (%d, %d, %d) want (%d, %d, %d)",
+					tc.h, tc.s, tc.l, r, g, b, tc.r, tc.g, tc.b,
+				)
 			}
 		})
 	}
