@@ -80,6 +80,8 @@ func Decode(r io.Reader, opts ...DecodeOption) (image.Image, error) {
 
 	var orient orientation
 	pr, pw := io.Pipe()
+	// Also closed if decoding panics, so the orientation reader below still returns.
+	defer func() { _ = pw.Close() }()
 	r = io.TeeReader(r, pw)
 	done := make(chan struct{})
 	go func() {

@@ -1,8 +1,10 @@
 package imaging
 
 import (
+	"fmt"
 	"image"
 	"runtime"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 )
@@ -17,14 +19,40 @@ func SetMaxProcs(value int) {
 
 // indices hands out the indices of a parallel run one at a time, to whichever goroutine asks next.
 type indices struct {
-	next atomic.Int64
-	stop int64
+	next     atomic.Int64
+	stop     int64
+	workers  sync.WaitGroup
+	panicked atomic.Pointer[workerPanic]
 }
 
 // Next claims the next unprocessed index; ok is false once every index has been claimed.
 func (q *indices) Next() (i int, ok bool) {
 	n := q.next.Add(1) - 1
 	return int(n), n < q.stop
+}
+
+// finish ends a worker; a panic stops the other workers and is kept for the caller.
+func (q *indices) finish() {
+	if v := recover(); v != nil {
+		q.next.Store(q.stop)
+		q.panicked.CompareAndSwap(nil, &workerPanic{value: v, stack: debug.Stack()})
+	}
+	q.workers.Done()
+}
+
+// workerPanic carries a worker goroutine's panic to the caller, with the worker's stack.
+type workerPanic struct {
+	value any
+	stack []byte
+}
+
+func (p *workerPanic) Error() string {
+	return fmt.Sprintf("%v\n\n%s", p.value, p.stack)
+}
+
+func (p *workerPanic) Unwrap() error {
+	err, _ := p.value.(error)
+	return err
 }
 
 // parallel calls fn from several goroutines; together their q.Next calls visit each index in [start, stop) once.
@@ -42,16 +70,18 @@ func parallel(start, stop int, fn func(q *indices)) {
 	q := &indices{stop: int64(stop)}
 	q.next.Store(int64(start))
 
-	// Not wg.Go: it wraps the closure in a second one, an extra allocation per goroutine.
-	var wg sync.WaitGroup
+	// Not WaitGroup.Go: it wraps the closure in a second one, an extra allocation per goroutine.
+	q.workers.Add(procs)
 	for range procs {
-		wg.Add(1)
 		go func() {
-			defer wg.Done()
+			defer q.finish()
 			fn(q)
 		}()
 	}
-	wg.Wait()
+	q.workers.Wait()
+	if p := q.panicked.Load(); p != nil {
+		panic(p)
+	}
 }
 
 // absint returns the absolute value of i.
