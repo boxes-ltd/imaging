@@ -20,7 +20,7 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    container: golang:1.24-trixie
+    container: golang:1.26-trixie
     steps:
       - uses: actions/checkout@v7
         with:
@@ -33,7 +33,7 @@ jobs:
 
   build-test-coverage:
     runs-on: ubuntu-latest
-    container: golang:1.24-trixie
+    container: golang:1.26-trixie
     steps:
       - uses: actions/checkout@v7
         with:
