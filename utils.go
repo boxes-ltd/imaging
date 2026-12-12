@@ -86,22 +86,23 @@ func reverse(pix []uint8) {
 }
 
 func toNRGBA(img image.Image) *image.NRGBA {
-	if img, ok := img.(*image.NRGBA); ok {
-		return &image.NRGBA{
-			Pix:    img.Pix,
-			Stride: img.Stride,
-			Rect:   img.Rect.Sub(img.Rect.Min),
-		}
-	}
-	// An opaque RGBA has the same bytes as its NRGBA conversion; callers only read the result.
-	if img, ok := img.(*image.RGBA); ok && img.Opaque() {
-		return &image.NRGBA{
-			Pix:    img.Pix,
-			Stride: img.Stride,
-			Rect:   img.Rect.Sub(img.Rect.Min),
-		}
+	if v := nrgbaView(img); v != nil {
+		return v
 	}
 	return Clone(img)
+}
+
+// nrgbaView returns img's pixels as a zero-origin NRGBA without copying, or nil; callers must not write to it.
+func nrgbaView(img image.Image) *image.NRGBA {
+	switch img := img.(type) {
+	case *image.NRGBA:
+		return &image.NRGBA{Pix: img.Pix, Stride: img.Stride, Rect: img.Rect.Sub(img.Rect.Min)}
+	case *image.RGBA:
+		if img.Opaque() {
+			return &image.NRGBA{Pix: img.Pix, Stride: img.Stride, Rect: img.Rect.Sub(img.Rect.Min)}
+		}
+	}
+	return nil
 }
 
 // rgbToHSL converts a color from RGB to HSL.

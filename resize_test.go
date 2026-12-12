@@ -1,9 +1,11 @@
 package imaging
 
 import (
+	"bytes"
 	"fmt"
 	"image"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -205,6 +207,89 @@ func TestResize(t *testing.T) {
 				t.Fatalf("got result %#v want %#v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestResizeNearestSamples checks every output pixel is the source pixel under its centre, on each path.
+func TestResizeNearestSamples(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(4))
+	r := image.Rect(-2, 3, 11, 9)
+	nrgba := image.NewNRGBA(r)
+	opaque := image.NewRGBA(r)
+	for i := range nrgba.Pix {
+		nrgba.Pix[i] = uint8(i*7 + 1)
+		opaque.Pix[i] = uint8(i*5 + 3)
+		if i%4 == 3 {
+			opaque.Pix[i] = 255
+		}
+	}
+	ycc := image.NewYCbCr(r, image.YCbCrSubsampleRatio420)
+	for i := range ycc.Y {
+		ycc.Y[i] = uint8(i * 11)
+	}
+	for i := range ycc.Cb {
+		ycc.Cb[i] = uint8(i*13 + 40)
+		ycc.Cr[i] = uint8(255 - i*9)
+	}
+	sub := image.Rect(0, 4, 9, 8)
+	sizes := [][2]int{{5, 3}, {4, 600}, {40, 2}, {29, 611}}
+	for _, img := range []image.Image{nrgba, opaque, ycc, nrgba.SubImage(sub), opaque.SubImage(sub)} {
+		want := Clone(img)
+		b := img.Bounds()
+		for _, size := range sizes {
+			w, h := size[0], size[1]
+			got := Resize(img, w, h, NearestNeighbor)
+			dx := float64(b.Dx()) / float64(w)
+			dy := float64(b.Dy()) / float64(h)
+			for y := range h {
+				for x := range w {
+					sx, sy := int((float64(x)+0.5)*dx), int((float64(y)+0.5)*dy)
+					g, wp := got.Pix[got.PixOffset(x, y):][:4], want.Pix[want.PixOffset(sx, sy):][:4]
+					if !bytes.Equal(g, wp) {
+						t.Fatalf("%T to %dx%d: (%d, %d) = %v, want (%d, %d) = %v", img, w, h, x, y, g, sx, sy, wp)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestResizeVerticalRGBA(t *testing.T) {
+	img := image.NewRGBA(image.Rect(-3, -1, 14, 22))
+	for i := 0; i < len(img.Pix); i += 4 {
+		a := uint8(i * 37)
+		for c := range 3 {
+			img.Pix[i+c] = uint8(int(a) * ((i + c*85) % 256) / 255)
+		}
+		img.Pix[i+3] = a
+	}
+	sub := img.SubImage(image.Rect(2, 1, 11, 20))
+	want := Clone(sub)
+	for _, f := range []ResampleFilter{Box, Linear, CatmullRom, Lanczos} {
+		for _, h := range []int{7, 19 * 3} {
+			if got, w := Resize(sub, 9, h, f), Resize(want, 9, h, f); !bytes.Equal(got.Pix, w.Pix) {
+				t.Fatalf("height %d: RGBA SubImage differs from its NRGBA clone", h)
+			}
+		}
+	}
+}
+
+func TestUnpremultiply(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 256, 256))
+	for a := range 256 {
+		for c := range 256 {
+			copy(img.Pix[img.PixOffset(c, a):], []uint8{uint8(c), uint8(c), uint8(c), uint8(a)})
+		}
+	}
+	s := newScanner(img)
+	row := make([]uint8, 256*4)
+	for a := range 256 {
+		s.scan(0, a, 256, a+1, row)
+		for c := range 256 {
+			if got := uint8(uint64(c) * unpremultiply[a] >> 32); got != row[c*4] {
+				t.Fatalf("c=%d a=%d: got %d, scanner %d", c, a, got, row[c*4])
+			}
+		}
 	}
 }
 

@@ -303,6 +303,21 @@ func pinOps() []pinOp {
 		add(fmt.Sprintf("CropAnchor/%d", a), func(img image.Image) *image.NRGBA { return CropAnchor(img, 10, 12, a) })
 	}
 	add("FillLanczosWide", func(img image.Image) *image.NRGBA { return Fill(img, 31, 9, Center, Lanczos) })
+	// Fill only crops first from 100x100 up, larger than these sources, so pin cropAndResize directly.
+	add("CropAndResize/Tall", func(img image.Image) *image.NRGBA { return cropAndResize(img, 15, 25, Center, Linear) })
+	add("CropAndResize/Wide", func(img image.Image) *image.NRGBA {
+		return cropAndResize(img, 31, 9, BottomRight, Lanczos)
+	})
+	add("CropAndResize/Nearest", func(img image.Image) *image.NRGBA {
+		return cropAndResize(img, 20, 7, Top, NearestNeighbor)
+	})
+	add("CropAndResize/HeightOnly", func(img image.Image) *image.NRGBA {
+		return cropAndResize(img, 5, img.Bounds().Dy()-1, TopLeft, CatmullRom)
+	})
+	add("CropAndResize/SameSize", func(img image.Image) *image.NRGBA {
+		b := img.Bounds()
+		return cropAndResize(img, b.Dx(), b.Dy()/2, Bottom, Box)
+	})
 
 	add("Clone", Clone)
 	add("Crop", func(img image.Image) *image.NRGBA {
