@@ -239,8 +239,13 @@ func overlayRow(d, s []uint8, opacity float64) {
 			coef2 = opacity * a2 / 255
 			coef1 = (1 - coef2) * a1 / 255
 			coefSum := coef1 + coef2
-			coef1 /= coefSum
-			coef2 /= coefSum
+			if coefSum == 0 {
+				// Neither layer has any alpha to blend, so the background stays as it is.
+				coef1, coef2 = 1, 0
+			} else {
+				coef1 /= coefSum
+				coef2 /= coefSum
+			}
 			alpha = uint8(min(a1+a2*opacity*(255-a1)/255, 255))
 		}
 		dp[0] = uint8(float64(dp[0])*coef1 + float64(sp[0])*coef2)
