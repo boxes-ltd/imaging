@@ -1,0 +1,33 @@
+version: "2"
+
+run:
+  timeout: 10m
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - errorlint
+    - fatcontext
+    - misspell
+    - nilerr
+    - noctx
+    - unconvert
+  settings:
+    staticcheck:
+      checks:
+        - all
+
+formatters:
+  enable:
+    - gofumpt
+    - gci
+    - golines
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - localmodule
+    golines:
+      max-len: 120
