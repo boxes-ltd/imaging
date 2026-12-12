@@ -10,8 +10,8 @@ import (
 func Grayscale(img image.Image) *image.NRGBA {
 	src := newScanner(img)
 	dst := image.NewNRGBA(image.Rect(0, 0, src.w, src.h))
-	parallel(0, src.h, func(ys <-chan int) {
-		for y := range ys {
+	parallel(0, src.h, func(q *indices) {
+		for y, ok := q.Next(); ok; y, ok = q.Next() {
 			i := y * dst.Stride
 			src.scan(0, y, src.w, y+1, dst.Pix[i:i+src.w*4])
 			for range src.w {
@@ -35,8 +35,8 @@ func Grayscale(img image.Image) *image.NRGBA {
 func Invert(img image.Image) *image.NRGBA {
 	src := newScanner(img)
 	dst := image.NewNRGBA(image.Rect(0, 0, src.w, src.h))
-	parallel(0, src.h, func(ys <-chan int) {
-		for y := range ys {
+	parallel(0, src.h, func(q *indices) {
+		for y, ok := q.Next(); ok; y, ok = q.Next() {
 			i := y * dst.Stride
 			src.scan(0, y, src.w, y+1, dst.Pix[i:i+src.w*4])
 			for range src.w {
@@ -232,8 +232,8 @@ func adjustLUT(img image.Image, lut []uint8) *image.NRGBA {
 	src := newScanner(img)
 	dst := image.NewNRGBA(image.Rect(0, 0, src.w, src.h))
 	lut = lut[0:256]
-	parallel(0, src.h, func(ys <-chan int) {
-		for y := range ys {
+	parallel(0, src.h, func(q *indices) {
+		for y, ok := q.Next(); ok; y, ok = q.Next() {
 			i := y * dst.Stride
 			src.scan(0, y, src.w, y+1, dst.Pix[i:i+src.w*4])
 			for range src.w {
@@ -263,8 +263,8 @@ func adjustLUT(img image.Image, lut []uint8) *image.NRGBA {
 func AdjustFunc(img image.Image, fn func(c color.NRGBA) color.NRGBA) *image.NRGBA {
 	src := newScanner(img)
 	dst := image.NewNRGBA(image.Rect(0, 0, src.w, src.h))
-	parallel(0, src.h, func(ys <-chan int) {
-		for y := range ys {
+	parallel(0, src.h, func(q *indices) {
+		for y, ok := q.Next(); ok; y, ok = q.Next() {
 			i := y * dst.Stride
 			src.scan(0, y, src.w, y+1, dst.Pix[i:i+src.w*4])
 			for range src.w {

@@ -19,11 +19,11 @@ func Histogram(img image.Image) [256]float64 {
 		return histogram
 	}
 
-	parallel(0, src.h, func(ys <-chan int) {
+	parallel(0, src.h, func(q *indices) {
 		var tmpHistogram [256]float64
 		var tmpTotal float64
 		scanLine := make([]uint8, src.w*4)
-		for y := range ys {
+		for y, ok := q.Next(); ok; y, ok = q.Next() {
 			src.scan(0, y, src.w, y+1, scanLine)
 			i := 0
 			for range src.w {

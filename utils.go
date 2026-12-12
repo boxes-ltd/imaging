@@ -15,8 +15,20 @@ func SetMaxProcs(value int) {
 	maxProcs.Store(int64(value))
 }
 
-// parallel processes the data in separate goroutines.
-func parallel(start, stop int, fn func(<-chan int)) {
+// indices hands out the indices of a parallel run one at a time, to whichever goroutine asks next.
+type indices struct {
+	next atomic.Int64
+	stop int64
+}
+
+// Next claims the next unprocessed index; ok is false once every index has been claimed.
+func (q *indices) Next() (i int, ok bool) {
+	n := q.next.Add(1) - 1
+	return int(n), n < q.stop
+}
+
+// parallel calls fn from several goroutines; together their q.Next calls visit each index in [start, stop) once.
+func parallel(start, stop int, fn func(q *indices)) {
 	count := stop - start
 	if count < 1 {
 		return
@@ -27,11 +39,8 @@ func parallel(start, stop int, fn func(<-chan int)) {
 		procs = min(procs, limit)
 	}
 
-	c := make(chan int, count)
-	for i := start; i < stop; i++ {
-		c <- i
-	}
-	close(c)
+	q := &indices{stop: int64(stop)}
+	q.next.Store(int64(start))
 
 	// Not wg.Go: it wraps the closure in a second one, an extra allocation per goroutine.
 	var wg sync.WaitGroup
@@ -39,7 +48,7 @@ func parallel(start, stop int, fn func(<-chan int)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			fn(c)
+			fn(q)
 		}()
 	}
 	wg.Wait()
@@ -78,6 +87,14 @@ func reverse(pix []uint8) {
 
 func toNRGBA(img image.Image) *image.NRGBA {
 	if img, ok := img.(*image.NRGBA); ok {
+		return &image.NRGBA{
+			Pix:    img.Pix,
+			Stride: img.Stride,
+			Rect:   img.Rect.Sub(img.Rect.Min),
+		}
+	}
+	// An opaque RGBA has the same bytes as its NRGBA conversion; callers only read the result.
+	if img, ok := img.(*image.RGBA); ok && img.Opaque() {
 		return &image.NRGBA{
 			Pix:    img.Pix,
 			Stride: img.Stride,

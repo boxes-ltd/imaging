@@ -71,8 +71,8 @@ func convolve(img image.Image, kernel []float64, options *ConvolveOptions) *imag
 		}
 	}
 
-	parallel(0, h, func(ys <-chan int) {
-		for y := range ys {
+	parallel(0, h, func(q *indices) {
+		for y, ok := q.Next(); ok; y, ok = q.Next() {
 			for x := range w {
 				var r, g, b float64
 				for _, c := range coefs {

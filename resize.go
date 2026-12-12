@@ -102,9 +102,9 @@ func resizeHorizontal(img image.Image, width int, filter ResampleFilter) *image.
 	src := newScanner(img)
 	dst := image.NewNRGBA(image.Rect(0, 0, width, src.h))
 	weights := precomputeWeights(width, src.w, filter)
-	parallel(0, src.h, func(ys <-chan int) {
+	parallel(0, src.h, func(q *indices) {
 		scanLine := make([]uint8, src.w*4)
-		for y := range ys {
+		for y, ok := q.Next(); ok; y, ok = q.Next() {
 			src.scan(0, y, src.w, y+1, scanLine)
 			j0 := y * dst.Stride
 			for x := range weights {
@@ -137,9 +137,9 @@ func resizeVertical(img image.Image, height int, filter ResampleFilter) *image.N
 	src := newScanner(img)
 	dst := image.NewNRGBA(image.Rect(0, 0, src.w, height))
 	weights := precomputeWeights(height, src.h, filter)
-	parallel(0, src.w, func(xs <-chan int) {
+	parallel(0, src.w, func(q *indices) {
 		scanLine := make([]uint8, src.h*4)
-		for x := range xs {
+		for x, ok := q.Next(); ok; x, ok = q.Next() {
 			src.scan(x, 0, x+1, src.h, scanLine)
 			for y := range weights {
 				var r, g, b, a float64
@@ -175,8 +175,8 @@ func resizeNearest(img image.Image, width, height int) *image.NRGBA {
 
 	if dx > 1 && dy > 1 {
 		src := newScanner(img)
-		parallel(0, height, func(ys <-chan int) {
-			for y := range ys {
+		parallel(0, height, func(q *indices) {
+			for y, ok := q.Next(); ok; y, ok = q.Next() {
 				srcY := int((float64(y) + 0.5) * dy)
 				dstOff := y * dst.Stride
 				for x := range width {
@@ -188,8 +188,8 @@ func resizeNearest(img image.Image, width, height int) *image.NRGBA {
 		})
 	} else {
 		src := toNRGBA(img)
-		parallel(0, height, func(ys <-chan int) {
-			for y := range ys {
+		parallel(0, height, func(q *indices) {
+			for y, ok := q.Next(); ok; y, ok = q.Next() {
 				srcY := int((float64(y) + 0.5) * dy)
 				srcOff0 := srcY * src.Stride
 				dstOff := y * dst.Stride

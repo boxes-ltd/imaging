@@ -58,8 +58,8 @@ func testParallelMaxProcsN(n, procs int) bool {
 func parallelVisitsOnce(start, stop int) bool {
 	// Slot stop collects out-of-range indices, so a stray index fails instead of panicking.
 	visits := make([]atomic.Int32, stop+1)
-	parallel(start, stop, func(is <-chan int) {
-		for i := range is {
+	parallel(start, stop, func(q *indices) {
+		for i, ok := q.Next(); ok; i, ok = q.Next() {
 			visits[min(max(i, 0), stop)].Add(1)
 		}
 	})
