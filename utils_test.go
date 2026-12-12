@@ -23,7 +23,7 @@ func mustOpen(filename string) image.Image {
 }
 
 func TestParallel(t *testing.T) {
-	for _, n := range []int{0, 1, 10, 100, 1000} {
+	for _, n := range []int{0, 1, 10, 100, 1000, 10000} {
 		for _, p := range []int{1, 2, 4, 8, 16, 100} {
 			if !testParallelN(n, p) {
 				t.Fatalf("test [parallel %d %d] failed", n, p)
@@ -33,25 +33,13 @@ func TestParallel(t *testing.T) {
 }
 
 func testParallelN(n, procs int) bool {
-	data := make([]bool, n)
-	before := runtime.GOMAXPROCS(0)
-	runtime.GOMAXPROCS(procs)
-	parallel(0, n, func(is <-chan int) {
-		for i := range is {
-			data[i] = true
-		}
-	})
-	runtime.GOMAXPROCS(before)
-	for i := 0; i < n; i++ {
-		if !data[i] {
-			return false
-		}
-	}
-	return true
+	before := runtime.GOMAXPROCS(procs)
+	defer runtime.GOMAXPROCS(before)
+	return parallelVisitsOnce(0, n) && parallelVisitsOnce(3, 3+n)
 }
 
 func TestParallelMaxProcs(t *testing.T) {
-	for _, n := range []int{0, 1, 10, 100, 1000} {
+	for _, n := range []int{0, 1, 10, 100, 1000, 10000} {
 		for _, p := range []int{1, 2, 4, 8, 16, 100} {
 			if !testParallelMaxProcsN(n, p) {
 				t.Fatalf("test [parallel max procs %d %d] failed", n, p)
@@ -61,16 +49,26 @@ func TestParallelMaxProcs(t *testing.T) {
 }
 
 func testParallelMaxProcsN(n, procs int) bool {
-	data := make([]bool, n)
 	SetMaxProcs(procs)
-	parallel(0, n, func(is <-chan int) {
+	defer SetMaxProcs(0)
+	return parallelVisitsOnce(0, n) && parallelVisitsOnce(3, 3+n)
+}
+
+// parallelVisitsOnce reports whether parallel hands fn every index in [start, stop) exactly once and nothing else.
+func parallelVisitsOnce(start, stop int) bool {
+	// Slot stop collects out-of-range indices, so a stray index fails instead of panicking.
+	visits := make([]atomic.Int32, stop+1)
+	parallel(start, stop, func(is <-chan int) {
 		for i := range is {
-			data[i] = true
+			visits[min(max(i, 0), stop)].Add(1)
 		}
 	})
-	SetMaxProcs(0)
-	for i := 0; i < n; i++ {
-		if !data[i] {
+	for i := range visits {
+		want := int32(0)
+		if i >= start && i < stop {
+			want = 1
+		}
+		if visits[i].Load() != want {
 			return false
 		}
 	}
