@@ -12,8 +12,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 var (
@@ -427,6 +429,40 @@ func TestReadOrientationFails(t *testing.T) {
 			}
 		})
 	}
+}
+
+// panicReader passes through n bytes of r, then panics.
+type panicReader struct {
+	r io.Reader
+	n int
+}
+
+func (p *panicReader) Read(b []byte) (int, error) {
+	if p.n <= 0 {
+		panic("read failed")
+	}
+	n, err := p.r.Read(b[:min(len(b), p.n)])
+	p.n -= n
+	return n, err
+}
+
+func TestDecodePanicStopsOrientationReader(t *testing.T) {
+	data, err := os.ReadFile("testdata/orientation_6.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := recovered(func() { _, _ = Decode(&panicReader{r: bytes.NewReader(data), n: 64}, AutoOrientation(true)) })
+	if v != "read failed" {
+		t.Fatalf("recovered %v, want the reader's panic", v)
+	}
+	stacks := make([]byte, 1<<20)
+	for range 100 {
+		if !bytes.Contains(stacks[:runtime.Stack(stacks, true)], []byte("imaging.Decode")) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("a goroutine started by Decode is still running")
 }
 
 func TestAutoOrientation(t *testing.T) {

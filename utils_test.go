@@ -1,9 +1,11 @@
 package imaging
 
 import (
+	"errors"
 	"image"
 	"math"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -73,6 +75,45 @@ func parallelVisitsOnce(start, stop int) bool {
 		}
 	}
 	return true
+}
+
+func TestParallelPanic(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(4))
+	const n = 1_000_000
+	for _, value := range []any{errors.New("boom"), "boom"} {
+		var claimed atomic.Int64
+		v := recovered(func() {
+			parallel(0, n, func(q *indices) {
+				for i, ok := q.Next(); ok; i, ok = q.Next() {
+					claimed.Add(1)
+					if i == 0 {
+						panic(value)
+					}
+					runtime.Gosched()
+				}
+			})
+		})
+		err, ok := v.(error)
+		if !ok || !strings.HasPrefix(err.Error(), "boom") {
+			t.Fatalf("recovered %v, want an error carrying %v", v, value)
+		}
+		if want, isErr := value.(error); isErr && !errors.Is(err, want) {
+			t.Fatalf("recovered %v does not unwrap to %v", err, want)
+		}
+		if !strings.Contains(err.Error(), "TestParallelPanic") {
+			t.Fatalf("panic lacks the worker's stack:\n%s", err)
+		}
+		if claimed.Load() == n {
+			t.Fatal("the other workers kept claiming indices after the panic")
+		}
+	}
+}
+
+// recovered calls f and returns the value it panics with, or nil.
+func recovered(f func()) (v any) {
+	defer func() { v = recover() }()
+	f()
+	return nil
 }
 
 func TestSetMaxProcs(t *testing.T) {
