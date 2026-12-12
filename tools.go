@@ -133,27 +133,36 @@ func CropCenter(img image.Image, width, height int) *image.NRGBA {
 
 // Paste pastes the img image to the background image at the specified position and returns the combined image.
 func Paste(background, img image.Image, pos image.Point) *image.NRGBA {
-	dst := Clone(background)
-	pos = pos.Sub(background.Bounds().Min)
+	bgBounds := background.Bounds()
+	full := image.Rect(0, 0, bgBounds.Dx(), bgBounds.Dy())
+	pos = pos.Sub(bgBounds.Min)
 	pasteRect := image.Rectangle{Min: pos, Max: pos.Add(img.Bounds().Size())}
-	interRect := pasteRect.Intersect(dst.Bounds())
+	interRect := pasteRect.Intersect(full)
 	if interRect.Empty() {
-		return dst
+		return Clone(background)
 	}
-	if interRect.Eq(dst.Bounds()) {
+	if interRect.Eq(full) {
 		return Clone(img)
 	}
 
-	src := newScanner(img)
-	parallel(interRect.Min.Y, interRect.Max.Y, func(q *indices) {
+	bg, src := newScanner(background), newScanner(img)
+	dst := image.NewNRGBA(full)
+	x1, x2 := interRect.Min.X-pasteRect.Min.X, interRect.Max.X-pasteRect.Min.X
+	parallel(0, full.Dy(), func(q *indices) {
 		for y, ok := q.Next(); ok; y, ok = q.Next() {
-			x1 := interRect.Min.X - pasteRect.Min.X
-			x2 := interRect.Max.X - pasteRect.Min.X
-			y1 := y - pasteRect.Min.Y
-			y2 := y1 + 1
-			i1 := y*dst.Stride + interRect.Min.X*4
-			i2 := i1 + interRect.Dx()*4
-			src.scan(x1, y1, x2, y2, dst.Pix[i1:i2])
+			row := dst.Pix[y*dst.Stride : y*dst.Stride+full.Dx()*4]
+			if y < interRect.Min.Y || y >= interRect.Max.Y {
+				bg.scan(0, y, bg.w, y+1, row)
+				continue
+			}
+			if interRect.Min.X > 0 {
+				bg.scan(0, y, interRect.Min.X, y+1, row[:interRect.Min.X*4])
+			}
+			sy := y - pasteRect.Min.Y
+			src.scan(x1, sy, x2, sy+1, row[interRect.Min.X*4:interRect.Max.X*4])
+			if interRect.Max.X < bg.w {
+				bg.scan(interRect.Max.X, y, bg.w, y+1, row[interRect.Max.X*4:])
+			}
 		}
 	})
 	return dst
@@ -189,54 +198,56 @@ func PasteCenter(background, img image.Image) *image.NRGBA {
 //	dstImage := imaging.Overlay(imageOne, imageTwo, image.Pt(0, 0), 0.5)
 func Overlay(background, img image.Image, pos image.Point, opacity float64) *image.NRGBA {
 	opacity = min(max(opacity, 0), 1)
-	dst := Clone(background)
-	pos = pos.Sub(background.Bounds().Min)
+	bgBounds := background.Bounds()
+	full := image.Rect(0, 0, bgBounds.Dx(), bgBounds.Dy())
+	pos = pos.Sub(bgBounds.Min)
 	pasteRect := image.Rectangle{Min: pos, Max: pos.Add(img.Bounds().Size())}
-	interRect := pasteRect.Intersect(dst.Bounds())
+	interRect := pasteRect.Intersect(full)
 	if interRect.Empty() {
-		return dst
+		return Clone(background)
 	}
-	src := newScanner(img)
-	parallel(interRect.Min.Y, interRect.Max.Y, func(q *indices) {
+
+	bg, src := newScanner(background), newScanner(img)
+	dst := image.NewNRGBA(full)
+	x1, x2 := interRect.Min.X-pasteRect.Min.X, interRect.Max.X-pasteRect.Min.X
+	parallel(0, full.Dy(), func(q *indices) {
 		scanLine := make([]uint8, interRect.Dx()*4)
 		for y, ok := q.Next(); ok; y, ok = q.Next() {
-			x1 := interRect.Min.X - pasteRect.Min.X
-			x2 := interRect.Max.X - pasteRect.Min.X
-			y1 := y - pasteRect.Min.Y
-			y2 := y1 + 1
-			src.scan(x1, y1, x2, y2, scanLine)
-			i := y*dst.Stride + interRect.Min.X*4
-			j := 0
-			for range interRect.Dx() {
-				d := dst.Pix[i : i+4 : i+4]
-				r1 := float64(d[0])
-				g1 := float64(d[1])
-				b1 := float64(d[2])
-				a1 := float64(d[3])
-
-				s := scanLine[j : j+4 : j+4]
-				r2 := float64(s[0])
-				g2 := float64(s[1])
-				b2 := float64(s[2])
-				a2 := float64(s[3])
-
-				coef2 := opacity * a2 / 255
-				coef1 := (1 - coef2) * a1 / 255
-				coefSum := coef1 + coef2
-				coef1 /= coefSum
-				coef2 /= coefSum
-
-				d[0] = uint8(r1*coef1 + r2*coef2)
-				d[1] = uint8(g1*coef1 + g2*coef2)
-				d[2] = uint8(b1*coef1 + b2*coef2)
-				d[3] = uint8(min(a1+a2*opacity*(255-a1)/255, 255))
-
-				i += 4
-				j += 4
+			row := dst.Pix[y*dst.Stride : y*dst.Stride+full.Dx()*4]
+			bg.scan(0, y, bg.w, y+1, row)
+			if y < interRect.Min.Y || y >= interRect.Max.Y {
+				continue
 			}
+			sy := y - pasteRect.Min.Y
+			src.scan(x1, sy, x2, sy+1, scanLine)
+			overlayRow(row[interRect.Min.X*4:interRect.Max.X*4], scanLine, opacity)
 		}
 	})
 	return dst
+}
+
+// overlayRow blends the NRGBA pixels of s over d, working out the coefficients again only when an alpha changes.
+func overlayRow(d, s []uint8, opacity float64) {
+	lastA1, lastA2 := -1, -1
+	var coef1, coef2 float64
+	var alpha uint8
+	for k := 0; k+4 <= len(d); k += 4 {
+		dp, sp := (*[4]uint8)(d[k:]), (*[4]uint8)(s[k:])
+		if int(dp[3]) != lastA1 || int(sp[3]) != lastA2 {
+			lastA1, lastA2 = int(dp[3]), int(sp[3])
+			a1, a2 := float64(dp[3]), float64(sp[3])
+			coef2 = opacity * a2 / 255
+			coef1 = (1 - coef2) * a1 / 255
+			coefSum := coef1 + coef2
+			coef1 /= coefSum
+			coef2 /= coefSum
+			alpha = uint8(min(a1+a2*opacity*(255-a1)/255, 255))
+		}
+		dp[0] = uint8(float64(dp[0])*coef1 + float64(sp[0])*coef2)
+		dp[1] = uint8(float64(dp[1])*coef1 + float64(sp[1])*coef2)
+		dp[2] = uint8(float64(dp[2])*coef1 + float64(sp[2])*coef2)
+		dp[3] = alpha
+	}
 }
 
 // OverlayCenter overlays the img image to the center of the background image and

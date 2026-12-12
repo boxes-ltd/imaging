@@ -43,54 +43,17 @@ func FlipV(img image.Image) *image.NRGBA {
 
 // Transpose flips the image horizontally and rotates 90 degrees counter-clockwise.
 func Transpose(img image.Image) *image.NRGBA {
-	src := newScanner(img)
-	dstW := src.h
-	dstH := src.w
-	rowSize := dstW * 4
-	dst := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
-	parallel(0, dstH, func(q *indices) {
-		for dstY, ok := q.Next(); ok; dstY, ok = q.Next() {
-			i := dstY * dst.Stride
-			srcX := dstY
-			src.scan(srcX, 0, srcX+1, src.h, dst.Pix[i:i+rowSize])
-		}
-	})
-	return dst
+	return transposeTiles(img, false, false)
 }
 
 // Transverse flips the image vertically and rotates 90 degrees counter-clockwise.
 func Transverse(img image.Image) *image.NRGBA {
-	src := newScanner(img)
-	dstW := src.h
-	dstH := src.w
-	rowSize := dstW * 4
-	dst := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
-	parallel(0, dstH, func(q *indices) {
-		for dstY, ok := q.Next(); ok; dstY, ok = q.Next() {
-			i := dstY * dst.Stride
-			srcX := dstH - dstY - 1
-			src.scan(srcX, 0, srcX+1, src.h, dst.Pix[i:i+rowSize])
-			reverse(dst.Pix[i : i+rowSize])
-		}
-	})
-	return dst
+	return transposeTiles(img, true, true)
 }
 
 // Rotate90 rotates the image 90 degrees counter-clockwise and returns the transformed image.
 func Rotate90(img image.Image) *image.NRGBA {
-	src := newScanner(img)
-	dstW := src.h
-	dstH := src.w
-	rowSize := dstW * 4
-	dst := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
-	parallel(0, dstH, func(q *indices) {
-		for dstY, ok := q.Next(); ok; dstY, ok = q.Next() {
-			i := dstY * dst.Stride
-			srcX := dstH - dstY - 1
-			src.scan(srcX, 0, srcX+1, src.h, dst.Pix[i:i+rowSize])
-		}
-	})
-	return dst
+	return transposeTiles(img, false, true)
 }
 
 // Rotate180 rotates the image 180 degrees counter-clockwise and returns the transformed image.
@@ -113,20 +76,49 @@ func Rotate180(img image.Image) *image.NRGBA {
 
 // Rotate270 rotates the image 270 degrees counter-clockwise and returns the transformed image.
 func Rotate270(img image.Image) *image.NRGBA {
+	return transposeTiles(img, true, false)
+}
+
+// transposeTiles transposes img in square tiles read by rows, mirroring across x (mirrorX) and y (mirrorY) as asked.
+func transposeTiles(img image.Image, mirrorX, mirrorY bool) *image.NRGBA {
 	src := newScanner(img)
-	dstW := src.h
-	dstH := src.w
-	rowSize := dstW * 4
-	dst := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
-	parallel(0, dstH, func(q *indices) {
-		for dstY, ok := q.Next(); ok; dstY, ok = q.Next() {
-			i := dstY * dst.Stride
-			srcX := dstY
-			src.scan(srcX, 0, srcX+1, src.h, dst.Pix[i:i+rowSize])
-			reverse(dst.Pix[i : i+rowSize])
+	dst := image.NewNRGBA(image.Rect(0, 0, src.h, src.w))
+	const tile = 64
+	tilesX := (src.w + tile - 1) / tile
+	tilesY := (src.h + tile - 1) / tile
+	step := dst.Stride
+	if mirrorY {
+		step = -step
+	}
+	parallel(0, tilesX*tilesY, func(q *indices) {
+		buf := make([]uint8, tile*4)
+		for t, ok := q.Next(); ok; t, ok = q.Next() {
+			x0, y0 := t%tilesX*tile, t/tilesX*tile
+			x1, y1 := min(x0+tile, src.w), min(y0+tile, src.h)
+			line := buf[:(x1-x0)*4]
+			dy := x0
+			if mirrorY {
+				dy = src.w - 1 - x0
+			}
+			for sy := y0; sy < y1; sy++ {
+				src.scan(x0, sy, x1, sy+1, line)
+				dx := sy
+				if mirrorX {
+					dx = src.h - 1 - sy
+				}
+				scatter(dst.Pix, dy*dst.Stride+dx*4, step, line)
+			}
 		}
 	})
 	return dst
+}
+
+// scatter writes the pixels of line into dst, the first at offset o and each next one step bytes on.
+func scatter(dst []uint8, o, step int, line []uint8) {
+	for k := 0; k+4 <= len(line); k += 4 {
+		*(*[4]uint8)(dst[o:]) = *(*[4]uint8)(line[k:])
+		o += step
+	}
 }
 
 // Rotate rotates an image by the given angle counter-clockwise .
@@ -169,12 +161,54 @@ func Rotate(img image.Image, angle float64, bgColor color.Color) *image.NRGBA {
 			for dstX := range dstW {
 				xf, yf := rotatePoint(float64(dstX)-dstXOff, float64(dstY)-dstYOff, sin, cos)
 				xf, yf = xf+srcXOff, yf+srcYOff
+				x0, y0 := int(math.Floor(xf)), int(math.Floor(yf))
+				if x0 >= 0 && y0 >= 0 && x0 < srcW-1 && y0 < srcH-1 {
+					bilinear(dst.Pix[dstY*dst.Stride+dstX*4:], src.Pix[y0*src.Stride+x0*4:], src.Stride,
+						xf-float64(x0), yf-float64(y0))
+					continue
+				}
 				interpolatePoint(dst, dstX, dstY, src, xf, yf, bgColorNRGBA)
 			}
 		}
 	})
 
 	return dst
+}
+
+// bilinear blends the 2x2 NRGBA pixels at the start of s, rows stride bytes apart, into d as interpolatePoint does.
+func bilinear(d, s []uint8, stride int, xq, yq float64) {
+	p0, p1 := (*[4]uint8)(s), (*[4]uint8)(s[4:])
+	p2, p3 := (*[4]uint8)(s[stride:]), (*[4]uint8)(s[stride+4:])
+	w0, w1, w2, w3 := (1-xq)*(1-yq), xq*(1-yq), (1-xq)*yq, xq*yq
+	var r, g, b, a float64
+	wa := float64(p0[3]) * w0
+	r += float64(p0[0]) * wa
+	g += float64(p0[1]) * wa
+	b += float64(p0[2]) * wa
+	a += wa
+	wa = float64(p1[3]) * w1
+	r += float64(p1[0]) * wa
+	g += float64(p1[1]) * wa
+	b += float64(p1[2]) * wa
+	a += wa
+	wa = float64(p2[3]) * w2
+	r += float64(p2[0]) * wa
+	g += float64(p2[1]) * wa
+	b += float64(p2[2]) * wa
+	a += wa
+	wa = float64(p3[3]) * w3
+	r += float64(p3[0]) * wa
+	g += float64(p3[1]) * wa
+	b += float64(p3[2]) * wa
+	a += wa
+	if a != 0 {
+		aInv := 1 / a
+		p := (*[4]uint8)(d)
+		p[0] = clamp(r * aInv)
+		p[1] = clamp(g * aInv)
+		p[2] = clamp(b * aInv)
+		p[3] = clamp(a)
+	}
 }
 
 func rotatePoint(x, y, sin, cos float64) (float64, float64) {
