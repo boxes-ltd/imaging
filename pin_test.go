@@ -19,9 +19,19 @@ import (
 	"testing"
 )
 
-var updatePins = flag.Bool("update-pins", false, "rewrite "+pinsFile+" from the current output")
+// The -update-pins flag rewrites this platform's pins: testdata/pins.txt on amd64, testdata/pins_arm64.txt on arm64.
+var updatePins = flag.Bool("update-pins", false, "rewrite this platform's pins file from the current output")
 
-const pinsFile = "testdata/pins.txt"
+// pinsFile returns the pins recorded for this build's float rounding, or "" if none are.
+func pinsFile() string {
+	switch {
+	case runtime.GOARCH == "amd64" && !fmaFused():
+		return "testdata/pins.txt"
+	case runtime.GOARCH == "arm64":
+		return "testdata/pins_arm64.txt"
+	}
+	return ""
+}
 
 type pinSource struct {
 	name string
@@ -375,11 +385,11 @@ func pinHash(v any) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func readPins(t *testing.T) map[string]string {
+func readPins(t *testing.T, file string) map[string]string {
 	t.Helper()
-	f, err := os.Open(pinsFile)
+	f, err := os.Open(file)
 	if err != nil {
-		t.Fatalf("open %s: %v (run go test -run TestPins -update-pins to create it)", pinsFile, err)
+		t.Fatalf("open %s: %v (run go test -run TestPins -update-pins to create it)", file, err)
 	}
 	defer func() { _ = f.Close() }()
 	pins := make(map[string]string)
@@ -387,24 +397,24 @@ func readPins(t *testing.T) map[string]string {
 	for s.Scan() {
 		key, hash, ok := strings.Cut(s.Text(), " ")
 		if !ok {
-			t.Fatalf("%s: malformed line %q", pinsFile, s.Text())
+			t.Fatalf("%s: malformed line %q", file, s.Text())
 		}
 		pins[key] = hash
 	}
 	if err := s.Err(); err != nil {
-		t.Fatalf("read %s: %v", pinsFile, err)
+		t.Fatalf("read %s: %v", file, err)
 	}
 	return pins
 }
 
-func writePins(t *testing.T, got map[string]string) {
+func writePins(t *testing.T, file string, got map[string]string) {
 	t.Helper()
 	var b strings.Builder
 	for _, k := range slices.Sorted(maps.Keys(got)) {
 		fmt.Fprintf(&b, "%s %s\n", k, got[k])
 	}
-	if err := os.WriteFile(pinsFile, []byte(b.String()), 0o644); err != nil {
-		t.Fatalf("write %s: %v", pinsFile, err)
+	if err := os.WriteFile(file, []byte(b.String()), 0o644); err != nil {
+		t.Fatalf("write %s: %v", file, err)
 	}
 }
 
@@ -420,8 +430,9 @@ func fmaFused() bool {
 
 // TestPins compares every exported operation's exact output with hashes recorded from the code as it was.
 func TestPins(t *testing.T) {
-	if runtime.GOARCH != "amd64" || fmaFused() {
-		t.Skip("pins are recorded on amd64 without fused multiply-add, which changes float rounding")
+	file := pinsFile()
+	if file == "" {
+		t.Skip("pins are recorded only for amd64 without fused multiply-add and for arm64, as float rounding differs")
 	}
 	got := make(map[string]string)
 	got["New"] = pinHash(New(23, 17, color.NRGBA{12, 34, 56, 78}))
@@ -433,12 +444,12 @@ func TestPins(t *testing.T) {
 	}
 
 	if *updatePins {
-		writePins(t, got)
-		t.Logf("wrote %d pins to %s", len(got), pinsFile)
+		writePins(t, file, got)
+		t.Logf("wrote %d pins to %s", len(got), file)
 		return
 	}
 
-	want := readPins(t)
+	want := readPins(t, file)
 	var diffs []string
 	for k, h := range got {
 		switch w, ok := want[k]; {
