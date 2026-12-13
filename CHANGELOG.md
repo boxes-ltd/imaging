@@ -14,6 +14,17 @@ All notable changes to this fork are listed here. The format follows
 - The golden-image tests allow for fused multiply-add on amd64 builds at `GOAMD64=v3` and above, as they already did
   on other architectures ([#41](https://github.com/boxes-ltd/imaging/pull/41)).
 
+### Fixed
+
+- `Fill` and `Thumbnail` on a source under 100px on a side compute only the part they keep, instead of resizing the
+  whole source to cover the target first. A thin image cost hundreds of megabytes or more: 1x99 to 1000x1000
+  allocated about 400 MB, and a 1x1000000 image would have needed terabytes. The pixels are unchanged
+  ([#54](https://github.com/boxes-ltd/imaging/issues/54)).
+- A resize filter whose `Support` reaches past the source no longer sizes its weights by that reach, which allocated
+  memory in proportion to it ([#54](https://github.com/boxes-ltd/imaging/issues/54)). A `Support` that is infinite or
+  beyond about 9.2e18 now resamples like one covering the source, where it returned a transparent image
+  ([#55](https://github.com/boxes-ltd/imaging/issues/55)); NaN still does.
+
 ## [1.8.0] - 2026-12-13
 
 ### Added
