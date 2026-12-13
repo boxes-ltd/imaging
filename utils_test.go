@@ -205,14 +205,13 @@ func compareBytes(a, b []uint8, delta int) bool {
 }
 
 // compareNRGBAGolden is a special version of compareNRGBA used in golden tests.
-// All the golden images are generated on amd64 architecture. Due to differences
-// in floating-point rounding on different architectures, we need to add some
-// level of tolerance when comparing images on architectures other than amd64.
-// See https://golang.org/ref/spec#Floating_point_operators for information on
-// fused multiply and add (FMA) instruction.
+// All the golden images are generated on amd64 without fused multiply-add, and every
+// other build gets a tolerance of 1: one that fuses it, as on arm64 or with GOAMD64=v3,
+// rounds some floats differently, and other architectures such as 386 use math routines
+// without amd64's assembly. See https://golang.org/ref/spec#Floating_point_operators.
 func compareNRGBAGolden(img1, img2 *image.NRGBA) bool {
 	delta := 0
-	if runtime.GOARCH != "amd64" {
+	if runtime.GOARCH != "amd64" || fmaFused() {
 		delta = 1
 	}
 	return compareNRGBA(img1, img2, delta)
