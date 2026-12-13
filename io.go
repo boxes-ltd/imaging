@@ -47,6 +47,13 @@ type DecodeOption func(*decodeConfig)
 // AutoOrientation returns a DecodeOption that sets the auto-orientation mode.
 // If auto-orientation is enabled, the image will be transformed after decoding
 // according to the EXIF orientation tag (if present). By default it's disabled.
+//
+// A WebP may store its EXIF after the image data, so for a WebP whose header flags EXIF,
+// Decode reads on until the EXIF chunk or the end of the RIFF container. If the file is cut short
+// on a stream that stays open before that boundary, Decode waits until the stream fails or ends. To bound the wait,
+// pass a reader that fails on time: a response body under a context deadline, a request
+// body on an http.Server with a ReadTimeout, a net.Conn with a read deadline, or a reader
+// that is closed when a context ends.
 func AutoOrientation(enabled bool) DecodeOption {
 	return func(c *decodeConfig) {
 		c.autoOrientation = enabled
