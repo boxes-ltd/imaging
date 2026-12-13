@@ -105,6 +105,17 @@ func TestBlurGolden(t *testing.T) {
 	}
 }
 
+// TestBlurSharpenEmpty checks images with no width or no height come back empty at the same size, without a panic.
+func TestBlurSharpenEmpty(t *testing.T) {
+	for _, r := range []image.Rectangle{image.Rect(0, 0, 2, 0), image.Rect(0, 0, 0, 2), image.Rect(0, 0, 0, 0)} {
+		for name, op := range map[string]func(image.Image, float64) *image.NRGBA{"Blur": Blur, "Sharpen": Sharpen} {
+			if got := op(image.NewNRGBA(r), 1).Rect; got != r {
+				t.Errorf("%s of %v: got bounds %v", name, r, got)
+			}
+		}
+	}
+}
+
 func BenchmarkBlur(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
