@@ -12,18 +12,20 @@ type weightSpan struct {
 	weights []float64
 }
 
-func precomputeWeights(dstSize, srcSize int, filter ResampleFilter) []weightSpan {
+// precomputeWeights computes the weights of outputs [from, to) of a dstSize-long resize of srcSize samples.
+func precomputeWeights(dstSize, srcSize, from, to int, filter ResampleFilter) []weightSpan {
 	du := float64(srcSize) / float64(dstSize)
 	scale := du
 	if scale < 1.0 {
 		scale = 1.0
 	}
-	ru := math.Ceil(scale * filter.Support)
+	// Taps past the source are dropped below, so a reach beyond it would only size the buffer.
+	ru := min(math.Ceil(scale*filter.Support), float64(srcSize))
 
-	out := make([]weightSpan, dstSize)
-	tmp := make([]float64, 0, dstSize*int(ru+2)*2)
+	out := make([]weightSpan, to-from)
+	tmp := make([]float64, 0, (to-from)*int(ru+2)*2)
 
-	for v := range dstSize {
+	for v := from; v < to; v++ {
 		fu := (float64(v)+0.5)*du - 0.5
 
 		begin := max(int(math.Ceil(fu-ru)), 0)
@@ -54,7 +56,7 @@ func precomputeWeights(dstSize, srcSize int, filter ResampleFilter) []weightSpan
 			}
 		}
 
-		out[v] = weightSpan{start: start, weights: tmp}
+		out[v-from] = weightSpan{start: start, weights: tmp}
 		tmp = tmp[n:]
 	}
 
@@ -93,35 +95,52 @@ func Resize(img image.Image, width, height int, filter ResampleFilter) *image.NR
 		dstH = int(max(1, math.Floor(tmpH+0.5)))
 	}
 
+	return resizeWindow(img, dstW, dstH, image.Rect(0, 0, dstW, dstH), filter)
+}
+
+// resizeWindow returns the part win of img resized to dstW x dstH, computing only the pixels inside win.
+func resizeWindow(img image.Image, dstW, dstH int, win image.Rectangle, filter ResampleFilter) *image.NRGBA {
+	srcB := img.Bounds()
+	srcW, srcH := srcB.Dx(), srcB.Dy()
+	win = win.Intersect(image.Rect(0, 0, dstW, dstH))
+	if win.Empty() {
+		return &image.NRGBA{}
+	}
+
 	if srcW == dstW && srcH == dstH {
-		return Clone(img)
+		return Crop(img, win.Add(srcB.Min))
 	}
 
 	if filter.Support <= 0 {
 		// Nearest-neighbor special case.
-		return resizeNearest(img, dstW, dstH)
+		return resizeNearest(img, dstW, dstH, win)
 	}
 
 	if srcW != dstW && srcH != dstH {
-		return resizeVertical(resizeHorizontal(img, dstW, filter), dstH, filter)
+		// Only the source rows the window's vertical weights read go through the horizontal pass.
+		weights := precomputeWeights(dstH, srcH, win.Min.Y, win.Max.Y, filter)
+		r0, r1 := weightRows(weights)
+		tmp := resizeHorizontal(img, dstW, win.Min.X, win.Max.X, r0, r1, filter)
+		return resampleColumns(tmp.Pix, tmp.Stride, false, weights, r0, 0, win.Dx())
 	}
 	if srcW != dstW {
-		return resizeHorizontal(img, dstW, filter)
+		return resizeHorizontal(img, dstW, win.Min.X, win.Max.X, win.Min.Y, win.Max.Y, filter)
 	}
-	return resizeVertical(img, dstH, filter)
+	return resizeVertical(img, dstH, win.Min.Y, win.Max.Y, win.Min.X, win.Max.X, filter)
 }
 
-func resizeHorizontal(img image.Image, width int, filter ResampleFilter) *image.NRGBA {
+// resizeHorizontal resizes img to width and returns output columns [x0, x1) of source rows [y0, y1).
+func resizeHorizontal(img image.Image, width, x0, x1, y0, y1 int, filter ResampleFilter) *image.NRGBA {
 	src := newScanner(img)
-	dst := image.NewNRGBA(image.Rect(0, 0, width, src.h))
-	weights := precomputeWeights(width, src.w, filter)
+	dst := image.NewNRGBA(image.Rect(0, 0, x1-x0, y1-y0))
+	weights := precomputeWeights(width, src.w, x0, x1, filter)
 	taps := 0
 	for _, ws := range weights {
 		taps += len(ws.weights)
 	}
 	if taps >= 3*src.w {
 		// Each source pixel feeds three or more outputs, so converting the row to float once pays.
-		parallel(0, src.h, func(q *indices) {
+		parallel(y0, y1, func(q *indices) {
 			scanLine := make([]uint8, src.w*4)
 			row := make([][4]float64, src.w)
 			for y, ok := q.Next(); ok; y, ok = q.Next() {
@@ -130,16 +149,16 @@ func resizeHorizontal(img image.Image, width int, filter ResampleFilter) *image.
 					s := (*[4]uint8)(scanLine[i*4:])
 					row[i] = [4]float64{float64(s[0]), float64(s[1]), float64(s[2]), float64(s[3])}
 				}
-				resampleFloats(dst.Pix[y*dst.Stride:], row, weights)
+				resampleFloats(dst.Pix[(y-y0)*dst.Stride:], row, weights)
 			}
 		})
 		return dst
 	}
-	parallel(0, src.h, func(q *indices) {
+	parallel(y0, y1, func(q *indices) {
 		scanLine := make([]uint8, src.w*4)
 		for y, ok := q.Next(); ok; y, ok = q.Next() {
 			src.scan(0, y, src.w, y+1, scanLine)
-			resampleBytes(dst.Pix[y*dst.Stride:], 4, scanLine, weights)
+			resampleBytes(dst.Pix[(y-y0)*dst.Stride:], 4, scanLine, weights)
 		}
 	})
 	return dst
@@ -194,30 +213,49 @@ func resampleBytes(dst []uint8, step int, line []uint8, weights []weightSpan) {
 	}
 }
 
-func resizeVertical(img image.Image, height int, filter ResampleFilter) *image.NRGBA {
-	var pix []uint8
-	var stride int
-	var rect image.Rectangle
-	premultiplied := false
+// weightRows returns the range of source indices the weight spans read.
+func weightRows(weights []weightSpan) (int, int) {
+	r0, r1 := 0, 0
+	for _, ws := range weights {
+		if len(ws.weights) == 0 {
+			continue
+		}
+		if r1 == 0 {
+			r0 = ws.start
+		}
+		r0, r1 = min(r0, ws.start), max(r1, ws.start+len(ws.weights))
+	}
+	return r0, r1
+}
+
+// resizeVertical resizes img to height and returns output rows [y0, y1) of source columns [x0, x1).
+func resizeVertical(img image.Image, height, y0, y1, x0, x1 int, filter ResampleFilter) *image.NRGBA {
+	weights := precomputeWeights(height, img.Bounds().Dy(), y0, y1, filter)
 	switch img := img.(type) {
 	case *image.NRGBA:
-		pix, stride, rect = img.Pix, img.Stride, img.Rect
+		return resampleColumns(img.Pix, img.Stride, false, weights, 0, x0, x1)
 	case *image.RGBA:
-		pix, stride, rect, premultiplied = img.Pix, img.Stride, img.Rect, true
-	default:
-		return resizeVerticalScan(img, height, filter)
+		return resampleColumns(img.Pix, img.Stride, true, weights, 0, x0, x1)
 	}
-	w := rect.Dx()
-	dst := image.NewNRGBA(image.Rect(0, 0, w, height))
-	weights := precomputeWeights(height, rect.Dy(), filter)
-	parallel(0, height, func(q *indices) {
+	return resizeVerticalScan(img, weights, x0, x1)
+}
+
+// resampleColumns filters columns [x0, x1) of pix into one output row per weight span, counting its rows from row0.
+func resampleColumns(pix []uint8, stride int, premultiplied bool, weights []weightSpan, row0, x0, x1 int) *image.NRGBA {
+	w := x1 - x0
+	dst := image.NewNRGBA(image.Rect(0, 0, w, len(weights)))
+	parallel(0, len(weights), func(q *indices) {
 		for y, ok := q.Next(); ok; y, ok = q.Next() {
 			ws := weights[y]
+			if len(ws.weights) == 0 {
+				continue
+			}
 			d := dst.Pix[y*dst.Stride : y*dst.Stride+w*4]
+			src := pix[(ws.start-row0)*stride+x0*4:]
 			if premultiplied {
-				resampleRowsPremultiplied(d, pix[ws.start*stride:], stride, ws.weights)
+				resampleRowsPremultiplied(d, src, stride, ws.weights)
 			} else {
-				resampleRows(d, pix[ws.start*stride:], stride, ws.weights)
+				resampleRows(d, src, stride, ws.weights)
 			}
 		}
 	})
@@ -290,23 +328,22 @@ func resampleRowsPremultiplied(d, src []uint8, stride int, weights []float64) {
 }
 
 // resizeVerticalScan resizes any image by scanning its columns, which avoids converting the whole image first.
-func resizeVerticalScan(img image.Image, height int, filter ResampleFilter) *image.NRGBA {
+func resizeVerticalScan(img image.Image, weights []weightSpan, x0, x1 int) *image.NRGBA {
 	src := newScanner(img)
-	dst := image.NewNRGBA(image.Rect(0, 0, src.w, height))
-	weights := precomputeWeights(height, src.h, filter)
-	parallel(0, src.w, func(q *indices) {
+	dst := image.NewNRGBA(image.Rect(0, 0, x1-x0, len(weights)))
+	parallel(x0, x1, func(q *indices) {
 		scanLine := make([]uint8, src.h*4)
 		for x, ok := q.Next(); ok; x, ok = q.Next() {
 			src.scan(x, 0, x+1, src.h, scanLine)
-			resampleBytes(dst.Pix[x*4:], dst.Stride, scanLine, weights)
+			resampleBytes(dst.Pix[(x-x0)*4:], dst.Stride, scanLine, weights)
 		}
 	})
 	return dst
 }
 
-// resizeNearest is a fast nearest-neighbor resize, no filtering.
-func resizeNearest(img image.Image, width, height int) *image.NRGBA {
-	dst := image.NewNRGBA(image.Rect(0, 0, width, height))
+// resizeNearest is a fast nearest-neighbor resize, no filtering, of the part win of img resized to width x height.
+func resizeNearest(img image.Image, width, height int, win image.Rectangle) *image.NRGBA {
+	dst := image.NewNRGBA(image.Rect(0, 0, win.Dx(), win.Dy()))
 	srcW, srcH := img.Bounds().Dx(), img.Bounds().Dy()
 	dx := float64(srcW) / float64(width)
 	dy := float64(srcH) / float64(height)
@@ -319,12 +356,12 @@ func resizeNearest(img image.Image, width, height int) *image.NRGBA {
 	}
 	if view == nil && sparse {
 		src := newScanner(img)
-		parallel(0, height, func(q *indices) {
+		parallel(0, win.Dy(), func(q *indices) {
 			for y, ok := q.Next(); ok; y, ok = q.Next() {
-				srcY := int((float64(y) + 0.5) * dy)
+				srcY := int((float64(win.Min.Y+y) + 0.5) * dy)
 				dstOff := y * dst.Stride
-				for x := range width {
-					srcX := int((float64(x) + 0.5) * dx)
+				for x := range win.Dx() {
+					srcX := int((float64(win.Min.X+x) + 0.5) * dx)
 					src.scan(srcX, srcY, srcX+1, srcY+1, dst.Pix[dstOff:dstOff+4])
 					dstOff += 4
 				}
@@ -333,26 +370,27 @@ func resizeNearest(img image.Image, width, height int) *image.NRGBA {
 		return dst
 	}
 
-	xs := make([]int, width)
+	xs := make([]int, win.Dx())
 	for x := range xs {
-		xs[x] = int((float64(x) + 0.5) * dx)
+		xs[x] = int((float64(win.Min.X+x) + 0.5) * dx)
 	}
 	var src *scanner
 	if view == nil {
 		src = newScanner(img)
 	}
 	// Workers take blocks of rows, so a row sampling the same source row as the one above is a copy.
-	block := min(max(height/(4*runtime.GOMAXPROCS(0)), 1), 16)
-	parallel(0, (height+block-1)/block, func(q *indices) {
+	rows := win.Dy()
+	block := min(max(rows/(4*runtime.GOMAXPROCS(0)), 1), 16)
+	parallel(0, (rows+block-1)/block, func(q *indices) {
 		var line []uint8
 		if view == nil {
 			line = make([]uint8, srcW*4)
 		}
 		for i, ok := q.Next(); ok; i, ok = q.Next() {
 			prev := -1
-			for y := i * block; y < min(i*block+block, height); y++ {
-				d := dst.Pix[y*dst.Stride : y*dst.Stride+width*4]
-				sy := int((float64(y) + 0.5) * dy)
+			for y := i * block; y < min(i*block+block, rows); y++ {
+				d := dst.Pix[y*dst.Stride : y*dst.Stride+len(xs)*4]
+				sy := int((float64(win.Min.Y+y) + 0.5) * dy)
 				if sy == prev {
 					copy(d, dst.Pix[(y-1)*dst.Stride:])
 					continue
@@ -496,14 +534,18 @@ func resizeAndCrop(img image.Image, width, height int, anchor Anchor, filter Res
 	srcAspectRatio := float64(srcW) / float64(srcH)
 	dstAspectRatio := float64(dstW) / float64(dstH)
 
-	var tmp *image.NRGBA
+	// The size covering the target, as Resize computes it for a zero width or height.
+	coverW, coverH := dstW, dstH
 	if srcAspectRatio < dstAspectRatio {
-		tmp = Resize(img, dstW, 0, filter)
+		coverH = int(max(1, math.Floor(float64(dstW)*float64(srcH)/float64(srcW)+0.5)))
 	} else {
-		tmp = Resize(img, 0, dstH, filter)
+		coverW = int(max(1, math.Floor(float64(dstH)*float64(srcW)/float64(srcH)+0.5)))
 	}
 
-	return CropAnchor(tmp, dstW, dstH, anchor)
+	// Only the part CropAnchor would keep is computed, so memory follows the output, not the cover.
+	cover := image.Rect(0, 0, coverW, coverH)
+	win := image.Rect(0, 0, dstW, dstH).Add(anchorPt(cover, dstW, dstH, anchor)).Intersect(cover)
+	return resizeWindow(img, coverW, coverH, win, filter)
 }
 
 // Thumbnail scales the image up or down using the specified resample filter, crops it

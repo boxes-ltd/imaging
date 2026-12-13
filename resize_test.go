@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"fmt"
 	"image"
+	"image/color"
+	"image/color/palette"
+	"math"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -1048,6 +1051,174 @@ func BenchmarkFill(b *testing.B) {
 						Fill(img, width, height, Center, f)
 					}
 				})
+			}
+		}
+	}
+}
+
+// allocated reports the bytes f allocates.
+func allocated(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// TestFillThinSourceMemory checks Fill and Thumbnail allocate in proportion to the output for a thin source under
+// 100px, not to the image covering the target that the whole source is resized to.
+func TestFillThinSourceMemory(t *testing.T) {
+	const limit = 16 << 20
+	for _, c := range []struct {
+		name string
+		fn   func()
+	}{
+		{"Fill 99x1 to 1x1000", func() { Fill(image.NewNRGBA(image.Rect(0, 0, 99, 1)), 1, 1000, Center, Linear) }},
+		{"Thumbnail 1x99 to 1000x1000", func() { Thumbnail(image.NewNRGBA(image.Rect(0, 0, 1, 99)), 1000, 1000, Lanczos) }},
+		{"Thumbnail 1x99 to 1000x1000, nearest", func() {
+			Thumbnail(image.NewNRGBA(image.Rect(0, 0, 1, 99)), 1000, 1000, NearestNeighbor)
+		}},
+		{"Thumbnail 1x100000 to 1000x1000", func() {
+			Thumbnail(image.NewNRGBA(image.Rect(0, 0, 1, 100000)), 1000, 1000, Linear)
+		}},
+		{"Thumbnail 100000x1 to 1000x1000", func() {
+			Thumbnail(image.NewNRGBA(image.Rect(0, 0, 100000, 1)), 1000, 1000, Linear)
+		}},
+	} {
+		if n := allocated(c.fn); n > limit {
+			t.Errorf("%s: allocated %d MB, want under %d MB", c.name, n>>20, limit>>20)
+		}
+	}
+}
+
+// TestResizeWideFilterMemory checks a filter reaching past the source, however far, allocates no more weights than
+// the source has pixels, and gives the same pixels as one that just covers it.
+func TestResizeWideFilterMemory(t *testing.T) {
+	src := New(8, 8, color.NRGBA{10, 20, 30, 255})
+	src.Pix[0] = 200
+	want := Resize(src, 16, 16, ResampleFilter{Support: 100, Kernel: Lanczos.Kernel})
+	for _, support := range []float64{1e6, 1e19, math.Inf(1)} {
+		wide := ResampleFilter{Support: support, Kernel: Lanczos.Kernel}
+		var got *image.NRGBA
+		if n := allocated(func() { got = Resize(src, 16, 16, wide) }); n > 16<<20 {
+			t.Errorf("Support %g: allocated %d MB, want under 16 MB", support, n>>20)
+		}
+		if !bytes.Equal(got.Pix, want.Pix) {
+			t.Errorf("Support %g: the pixels differ from a filter that just covers the source", support)
+		}
+	}
+}
+
+// TestFillSmallSourceMatchesResizeThenCrop checks Fill on sources under 100px gives exactly the pixels of resizing
+// the whole source to cover the target and cropping it at the anchor.
+func TestFillSmallSourceMatchesResizeThenCrop(t *testing.T) {
+	resizeThenCrop := func(img image.Image, w, h int, anchor Anchor, f ResampleFilter) *image.NRGBA {
+		b := img.Bounds()
+		var tmp *image.NRGBA
+		if float64(b.Dx())/float64(b.Dy()) < float64(w)/float64(h) {
+			tmp = Resize(img, w, 0, f)
+		} else {
+			tmp = Resize(img, 0, h, f)
+		}
+		return CropAnchor(tmp, w, h, anchor)
+	}
+	seed := uint32(1)
+	fill := func(pix []uint8) {
+		for i := range pix {
+			seed = seed*1664525 + 1013904223
+			pix[i] = uint8(seed >> 24)
+		}
+	}
+	nrgba := func(w, h int) *image.NRGBA {
+		img := image.NewNRGBA(image.Rect(0, 0, w, h))
+		fill(img.Pix)
+		return img
+	}
+	rgba := image.NewRGBA(image.Rect(0, 0, 6, 9))
+	fill(rgba.Pix)
+	for i := 0; i < len(rgba.Pix); i += 4 {
+		a := rgba.Pix[i+3]
+		rgba.Pix[i], rgba.Pix[i+1], rgba.Pix[i+2] = min(rgba.Pix[i], a), min(rgba.Pix[i+1], a), min(rgba.Pix[i+2], a)
+	}
+	gray := image.NewGray(image.Rect(0, 0, 11, 3))
+	fill(gray.Pix)
+	ycc := image.NewYCbCr(image.Rect(-3, -1, 10, 8), image.YCbCrSubsampleRatio420)
+	fill(ycc.Y)
+	fill(ycc.Cb)
+	fill(ycc.Cr)
+	pal := image.NewPaletted(image.Rect(0, 0, 5, 8), palette.Plan9)
+	fill(pal.Pix)
+	sources := []struct {
+		name string
+		img  image.Image
+	}{
+		{"NRGBA", nrgba(7, 5)},
+		{"NRGBA sub-image", nrgba(20, 20).SubImage(image.Rect(3, 5, 12, 9))},
+		{"RGBA", rgba},
+		{"Gray", gray},
+		{"YCbCr", ycc.SubImage(image.Rect(-1, 0, 8, 7))},
+		{"Paletted", pal},
+		{"generic", struct{ image.Image }{nrgba(8, 6)}},
+		{"thin row", nrgba(40, 1)},
+		{"thin column", nrgba(1, 40)},
+	}
+	anchors := []Anchor{Center, TopLeft, Top, TopRight, Left, Right, BottomLeft, Bottom, BottomRight}
+	filters := []struct {
+		name string
+		f    ResampleFilter
+	}{{"Nearest", NearestNeighbor}, {"Box", Box}, {"Linear", Linear}, {"CatmullRom", CatmullRom}, {"Lanczos", Lanczos}}
+	sizes := [][2]int{{1, 1}, {1, 7}, {7, 1}, {5, 5}, {9, 4}, {4, 9}, {30, 20}, {13, 57}, {120, 3}}
+	for _, src := range sources {
+		for _, f := range filters {
+			for _, a := range anchors {
+				for _, s := range sizes {
+					got := Fill(src.img, s[0], s[1], a, f.f)
+					want := resizeThenCrop(src.img, s[0], s[1], a, f.f)
+					if got.Rect != want.Rect || !bytes.Equal(got.Pix, want.Pix) {
+						t.Fatalf("%s, %s, anchor %d, %dx%d: Fill differs from resizing the whole source then cropping",
+							src.name, f.name, a, s[0], s[1])
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestResizeWindowMatchesCrop checks resizeWindow gives exactly the pixels of cropping the full resize, for windows
+// anywhere in it, in every resize path: same size, nearest, horizontal, vertical and both.
+func TestResizeWindowMatchesCrop(t *testing.T) {
+	seed := uint32(7)
+	next := func(n int) int {
+		seed = seed*1664525 + 1013904223
+		return int(seed>>8) % n
+	}
+	src := image.NewNRGBA(image.Rect(2, 3, 11, 10))
+	for i := range src.Pix {
+		src.Pix[i] = uint8(next(256))
+	}
+	rgba := image.NewRGBA(image.Rect(0, 0, 9, 7))
+	for i := 0; i < len(rgba.Pix); i += 4 {
+		a := uint8(next(256))
+		rgba.Pix[i], rgba.Pix[i+1], rgba.Pix[i+2], rgba.Pix[i+3] = a/2, a/3, a, a
+	}
+	sources := []image.Image{src, rgba, struct{ image.Image }{src}}
+	sizes := [][2]int{{9, 7}, {9, 12}, {14, 7}, {14, 12}, {4, 3}, {9, 3}, {5, 7}}
+	filters := []ResampleFilter{NearestNeighbor, Linear, Lanczos}
+	for si, img := range sources {
+		for _, s := range sizes {
+			for fi, f := range filters {
+				full := Resize(img, s[0], s[1], f)
+				for range 12 {
+					x0, y0 := next(s[0]), next(s[1])
+					win := image.Rect(x0, y0, x0+1+next(s[0]-x0), y0+1+next(s[1]-y0))
+					got := resizeWindow(img, s[0], s[1], win, f)
+					want := Crop(full, win)
+					if got.Rect != want.Rect || !bytes.Equal(got.Pix, want.Pix) {
+						t.Fatalf("source %d, %dx%d, filter %d, window %v: differs from cropping the full resize",
+							si, s[0], s[1], fi, win)
+					}
+				}
 			}
 		}
 	}
