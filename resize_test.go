@@ -9,6 +9,9 @@ import (
 	"math"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
+	"runtime/metrics"
+	"sync/atomic"
 	"testing"
 )
 
@@ -1094,6 +1097,187 @@ func TestFillThinSourceMemory(t *testing.T) {
 
 // TestResizeWideFilterMemory checks a filter reaching past the source, however far, allocates no more weights than
 // the source has pixels, and gives the same pixels as one that just covers it.
+// peakHeap returns the most heap f held at once above what was live before, sampled while it runs.
+func peakHeap(f func()) uint64 {
+	defer debug.SetGCPercent(debug.SetGCPercent(10))
+	runtime.GC()
+	sample := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	metrics.Read(sample)
+	base := sample[0].Value.Uint64()
+	var peak atomic.Uint64
+	done, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		s := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			metrics.Read(s)
+			if v := s[0].Value.Uint64(); v > peak.Load() {
+				peak.Store(v)
+			}
+			runtime.Gosched()
+		}
+	}()
+	f()
+	close(done)
+	<-stopped
+	return max(peak.Load(), base) - base
+}
+
+func TestResizeThinSourceMemory(t *testing.T) {
+	tallGray := image.NewGray(image.Rect(0, 0, 1, 2_000_000))
+	tallNRGBA := image.NewNRGBA(image.Rect(0, 0, 1, 2_000_000))
+	wideGray := image.NewGray(image.Rect(0, 0, 2_000_000, 1))
+	widerGray := image.NewGray(image.Rect(0, 0, 8_000_000, 1))
+	for _, c := range []struct {
+		name  string
+		fn    func()
+		limit uint64
+		peak  bool
+	}{
+		{"Fit 1x2000000 Gray to 800x600", func() { Fit(tallGray, 800, 600, Lanczos) }, 32 << 20, true},
+		{"Fit 1x2000000 NRGBA to 800x600", func() { Fit(tallNRGBA, 800, 600, Lanczos) }, 32 << 20, true},
+		{"Resize 2000000x1 Gray to 800x600", func() { Resize(wideGray, 800, 600, Lanczos) }, 32 << 20, true},
+		{"Fit 2000000x1 Gray to 800x600", func() { Fit(wideGray, 800, 600, Lanczos) }, 32 << 20, true},
+		{"Fill 8000000x1 Gray to 800x600", func() { Fill(widerGray, 800, 600, Center, Lanczos) }, 16 << 20, false},
+		{"Thumbnail 8000000x1 Gray to 200x200", func() { Thumbnail(widerGray, 200, 200, Lanczos) }, 16 << 20, false},
+	} {
+		measure, what := allocated, "allocated"
+		if c.peak {
+			measure, what = peakHeap, "held at peak"
+		}
+		if n := measure(c.fn); n > c.limit {
+			t.Errorf("%s: %s %d MB, want under %d MB", c.name, what, n>>20, c.limit>>20)
+		}
+	}
+}
+
+func TestResizeChunkedWeightsMatch(t *testing.T) {
+	seed := uint32(7)
+	fill := func(pix []uint8) {
+		for i := range pix {
+			seed = seed*1664525 + 1013904223
+			pix[i] = uint8(seed >> 24)
+		}
+	}
+	nrgba := func(w, h int) *image.NRGBA {
+		img := image.NewNRGBA(image.Rect(0, 0, w, h))
+		fill(img.Pix)
+		return img
+	}
+	rgba := image.NewRGBA(image.Rect(0, 0, 31, 17))
+	fill(rgba.Pix)
+	for i := 0; i < len(rgba.Pix); i += 4 {
+		a := rgba.Pix[i+3]
+		rgba.Pix[i], rgba.Pix[i+1], rgba.Pix[i+2] = min(rgba.Pix[i], a), min(rgba.Pix[i+1], a), min(rgba.Pix[i+2], a)
+	}
+	gray := image.NewGray(image.Rect(0, 0, 23, 41))
+	fill(gray.Pix)
+	ycc := image.NewYCbCr(image.Rect(-3, -1, 37, 28), image.YCbCrSubsampleRatio420)
+	fill(ycc.Y)
+	fill(ycc.Cb)
+	fill(ycc.Cr)
+	sources := []struct {
+		name string
+		img  image.Image
+	}{
+		{"NRGBA", nrgba(29, 19)},
+		{"NRGBA sub-image", nrgba(60, 60).SubImage(image.Rect(3, 5, 47, 26))},
+		{"NRGBA large", nrgba(150, 120)},
+		{"RGBA", rgba},
+		{"Gray", gray},
+		{"YCbCr", ycc.SubImage(image.Rect(-1, 0, 30, 25))},
+		{"thin row", nrgba(90, 1)},
+		{"thin column", nrgba(1, 90)},
+	}
+	filters := []ResampleFilter{Box, Lanczos}
+	sizes := [][2]int{{1, 1}, {3, 50}, {50, 3}, {7, 11}, {40, 40}}
+	type op func(img image.Image, w, h int, f ResampleFilter) *image.NRGBA
+	fillAt := func(a Anchor) op {
+		return func(img image.Image, w, h int, f ResampleFilter) *image.NRGBA { return Fill(img, w, h, a, f) }
+	}
+	ops := []struct {
+		name string
+		fn   op
+	}{
+		{"Resize", Resize},
+		{"Resize width only", func(img image.Image, w, _ int, f ResampleFilter) *image.NRGBA {
+			return Resize(img, w, 0, f)
+		}},
+		{"Fit", Fit},
+		{"Fill Center", fillAt(Center)},
+		{"Fill TopLeft", fillAt(TopLeft)},
+		{"Fill BottomRight", fillAt(BottomRight)},
+		{"Thumbnail", Thumbnail},
+	}
+	defer func(b int) { weightBudget = b }(weightBudget)
+	for _, src := range sources {
+		for _, f := range filters {
+			for _, sz := range sizes {
+				for _, op := range ops {
+					weightBudget = 1 << 20
+					want := op.fn(src.img, sz[0], sz[1], f)
+					for _, budget := range []int{1, 40} {
+						weightBudget = budget
+						got := op.fn(src.img, sz[0], sz[1], f)
+						if got.Rect != want.Rect || !bytes.Equal(got.Pix, want.Pix) {
+							t.Fatalf("%s %s %dx%d, support %v, budget %d: differs from one chunk",
+								op.name, src.name, sz[0], sz[1], f.Support, budget)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestResizeVerticalWindowChunks(t *testing.T) {
+	seed := uint32(11)
+	fill := func(pix []uint8) {
+		for i := range pix {
+			seed = seed*1664525 + 1013904223
+			pix[i] = uint8(seed >> 24)
+		}
+	}
+	nrgba := image.NewNRGBA(image.Rect(0, 0, 9, 40))
+	fill(nrgba.Pix)
+	rgba := image.NewRGBA(image.Rect(0, 0, 9, 40))
+	for i := range rgba.Pix {
+		rgba.Pix[i] = nrgba.Pix[i] & 0x7f
+		if i%4 == 3 {
+			rgba.Pix[i] = 0xff
+		}
+	}
+	gray := image.NewGray(image.Rect(0, 0, 9, 40))
+	fill(gray.Pix)
+	defer func(b int) { weightBudget = b }(weightBudget)
+	for _, src := range []struct {
+		name string
+		img  image.Image
+	}{{"NRGBA", nrgba}, {"RGBA", rgba}, {"Gray", gray}} {
+		for _, height := range []int{13, 70} {
+			weightBudget = 1 << 20
+			full := resizeVertical(src.img, height, 0, height, 0, 9, Lanczos)
+			want := full.SubImage(image.Rect(2, 3, 8, height-2)).(*image.NRGBA)
+			for _, budget := range []int{1, 1 << 20} {
+				weightBudget = budget
+				got := resizeVertical(src.img, height, 3, height-2, 2, 8, Lanczos)
+				for y := range got.Rect.Dy() {
+					g := got.Pix[y*got.Stride : y*got.Stride+got.Rect.Dx()*4]
+					w := want.Pix[y*want.Stride : y*want.Stride+want.Rect.Dx()*4]
+					if !bytes.Equal(g, w) {
+						t.Fatalf("%s to height %d, budget %d: row %d differs", src.name, height, budget, y)
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestResizeWideFilterMemory(t *testing.T) {
 	src := New(8, 8, color.NRGBA{10, 20, 30, 255})
 	src.Pix[0] = 200
@@ -1218,6 +1402,140 @@ func TestResizeWindowMatchesCrop(t *testing.T) {
 						t.Fatalf("source %d, %dx%d, filter %d, window %v: differs from cropping the full resize",
 							si, s[0], s[1], fi, win)
 					}
+				}
+			}
+		}
+	}
+}
+
+// TestResizeEmptyWeightsGiveTransparent checks a kernel that is zero everywhere gives a transparent image of the right
+// size in every pass, chunked or not, and that a NaN Support, whose weights depend on the platform, doesn't panic.
+func TestResizeEmptyWeightsGiveTransparent(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(0, 0, 4, 4))
+	for i := range src.Pix {
+		src.Pix[i] = 0xff
+	}
+	zero := ResampleFilter{Support: 1, Kernel: func(float64) float64 { return 0 }}
+	nan := ResampleFilter{Support: math.NaN(), Kernel: Lanczos.Kernel}
+	defer func(b int) { weightBudget = b }(weightBudget)
+	for _, budget := range []int{1 << 20, 4} {
+		weightBudget = budget
+		for _, f := range []ResampleFilter{zero, nan} {
+			results := map[string]*image.NRGBA{
+				"Resize 8x8":    Resize(src, 8, 8, f),
+				"Resize 2x2":    Resize(src, 2, 2, f),
+				"Resize 8x2":    Resize(src, 8, 2, f),
+				"Fit 2x3":       Fit(src, 2, 3, f),
+				"Fill 3x7":      Fill(src, 3, 7, Center, f),
+				"Thumbnail 3x2": Thumbnail(src, 3, 2, f),
+				"Resize 300x1":  Resize(src, 300, 1, f),
+				"Fill 300000x1": Fill(src, 300000, 1, Top, f),
+			}
+			for name, got := range results {
+				if got.Rect.Empty() {
+					t.Fatalf("budget %d, support %v, %s: got an empty image", budget, f.Support, name)
+				}
+				if f.Support == zero.Support && !bytes.Equal(got.Pix, make([]uint8, len(got.Pix))) {
+					t.Fatalf("budget %d, %s: got %v, want a transparent image", budget, name, got.Rect)
+				}
+			}
+		}
+	}
+}
+
+// TestResizeFiltersEachRowOnce checks that chunking the vertical weights doesn't run the horizontal pass again over the
+// rows that neighbouring chunks share: the kernel is called as often with one-row chunks as with a single chunk.
+func TestResizeFiltersEachRowOnce(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(0, 0, 10, 3000))
+	for i := range src.Pix {
+		src.Pix[i] = uint8(i * 37)
+	}
+	calls := 0
+	counted := ResampleFilter{Support: Lanczos.Support, Kernel: func(x float64) float64 {
+		calls++
+		return Lanczos.Kernel(x)
+	}}
+	defer func(b int) { weightBudget = b }(weightBudget)
+	count := func(budget int) (int, *image.NRGBA) {
+		weightBudget = budget
+		calls = 0
+		img := Resize(src, 5, 10, counted)
+		return calls, img
+	}
+	want, wantImg := count(1 << 20)
+	got, gotImg := count(4)
+	// Finding the rows without the weights trims each output's taps: at most two calls an output.
+	if got < want || got > want+2*10 || !bytes.Equal(gotImg.Pix, wantImg.Pix) {
+		t.Fatalf("one-row chunks called the kernel %d times, a single chunk %d", got, want)
+	}
+}
+
+// TestWeightRowSpanMatchesWeights checks weightRowSpan finds the rows that weightRows finds in the weights themselves.
+func TestWeightRowSpanMatchesWeights(t *testing.T) {
+	zeroEdges := ResampleFilter{Support: 2, Kernel: func(x float64) float64 {
+		if x = math.Abs(x); x < 0.5 || x > 1.5 {
+			return 0
+		}
+		return 1.5 - x
+	}}
+	zero := ResampleFilter{Support: 1, Kernel: func(float64) float64 { return 0 }}
+	filters := []ResampleFilter{Box, Linear, CatmullRom, Lanczos, Gaussian, zeroEdges, zero}
+	sizes := []int{1, 2, 3, 7, 16, 33, 100, 257, 1000}
+	for fi, f := range filters {
+		for _, dst := range sizes {
+			for _, src := range sizes {
+				for _, w := range [][2]int{{0, dst}, {dst / 3, dst / 2}, {dst - 1, dst}, {0, 1}} {
+					r0, r1 := weightRows(precomputeWeights(dst, src, w[0], w[1], f))
+					if g0, g1 := weightRowSpan(dst, src, w[0], w[1], f); g0 != r0 || g1 != r1 {
+						t.Fatalf("filter %d, %d from %d, outputs %v: got rows [%d, %d), want [%d, %d)", fi, dst, src, w,
+							g0, g1, r0, r1)
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestResizeOneChunkKernelCalls checks a resize whose weights fit one chunk calls the kernel only to build them, not
+// again to find the rows the vertical pass reads.
+func TestResizeOneChunkKernelCalls(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(0, 0, 40, 400))
+	calls := 0
+	counted := ResampleFilter{Support: Lanczos.Support, Kernel: func(x float64) float64 {
+		calls++
+		return Lanczos.Kernel(x)
+	}}
+	precomputeWeights(100, 40, 0, 100, counted)
+	precomputeWeights(1000, 400, 0, 1000, counted)
+	want := calls
+	calls = 0
+	Resize(src, 100, 1000, counted)
+	if calls != want {
+		t.Fatalf("called the kernel %d times, want %d", calls, want)
+	}
+}
+
+// TestResampleColumnsSplitsColumns checks a chunk with fewer outputs than workers, whose columns are split between
+// them, gives the same bytes as one worker.
+func TestResampleColumnsSplitsColumns(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(8))
+	defer SetMaxProcs(0)
+	src := image.NewNRGBA(image.Rect(0, 0, 13, 400))
+	for i := range src.Pix {
+		src.Pix[i] = uint8(i * 37)
+	}
+	for _, n := range []int{1, 2, 3, 20} {
+		weights := precomputeWeights(n, 400, 0, n, Lanczos)
+		for _, premultiplied := range []bool{false, true} {
+			var want []uint8
+			for _, procs := range []int{1, 3, 8} {
+				SetMaxProcs(procs)
+				dst := make([]uint8, n*11*4)
+				resampleColumns(dst, 11*4, src.Pix, src.Stride, premultiplied, weights, 0, 1, 12)
+				if procs == 1 {
+					want = dst
+				} else if !bytes.Equal(dst, want) {
+					t.Fatalf("%d outputs, premultiplied %v, %d workers: differs from one", n, premultiplied, procs)
 				}
 			}
 		}

@@ -55,6 +55,15 @@ func (p *workerPanic) Unwrap() error {
 	return err
 }
 
+// workers returns how many goroutines parallel runs for count items.
+func workers(count int) int {
+	procs := min(runtime.GOMAXPROCS(0), count)
+	if limit := int(maxProcs.Load()); limit > 0 {
+		procs = min(procs, limit)
+	}
+	return procs
+}
+
 // parallel calls fn from several goroutines; together their q.Next calls visit each index in [start, stop) once.
 func parallel(start, stop int, fn func(q *indices)) {
 	count := stop - start
@@ -62,11 +71,7 @@ func parallel(start, stop int, fn func(q *indices)) {
 		return
 	}
 
-	procs := min(runtime.GOMAXPROCS(0), count)
-	if limit := int(maxProcs.Load()); limit > 0 {
-		procs = min(procs, limit)
-	}
-
+	procs := workers(count)
 	q := &indices{stop: int64(stop)}
 	q.next.Store(int64(start))
 
