@@ -26,13 +26,17 @@ func New(width, height int, fillColor color.Color) *image.NRGBA {
 
 // Clone returns a copy of the given image.
 func Clone(img image.Image) *image.NRGBA {
-	src := newScanner(img)
-	dst := image.NewNRGBA(image.Rect(0, 0, src.w, src.h))
-	size := src.w * 4
-	parallel(0, src.h, func(q *indices) {
+	return newScanner(img).scanAll()
+}
+
+// scanAll scans the whole source into a new NRGBA image.
+func (s *scanner) scanAll() *image.NRGBA {
+	dst := image.NewNRGBA(image.Rect(0, 0, s.w, s.h))
+	size := s.w * 4
+	parallel(0, s.h, func(q *indices) {
 		for y, ok := q.Next(); ok; y, ok = q.Next() {
 			i := y * dst.Stride
-			src.scan(0, y, src.w, y+1, dst.Pix[i:i+size])
+			s.scan(0, y, s.w, y+1, dst.Pix[i:i+size])
 		}
 	})
 	return dst

@@ -1,10 +1,36 @@
 package imaging
 
 import (
+	"bytes"
 	"image"
 	"image/color"
 	"testing"
 )
+
+// TestAdjustPaletted checks the palette shortcut gives the per-pixel result, for indices past the palette too.
+func TestAdjustPaletted(t *testing.T) {
+	pal := color.Palette{color.NRGBA{10, 200, 30, 255}, color.NRGBA{250, 5, 100, 128}, color.RGBA{0, 0, 255, 255}}
+	img := image.NewPaletted(image.Rect(-1, 2, 7, 6), pal)
+	for i := range img.Pix {
+		img.Pix[i] = uint8(i % 5)
+	}
+	pixels := Clone(img)
+	for _, op := range []struct {
+		name string
+		fn   func(image.Image) *image.NRGBA
+	}{
+		{"Grayscale", Grayscale},
+		{"Invert", Invert},
+		{"AdjustContrast", func(img image.Image) *image.NRGBA { return AdjustContrast(img, 30) }},
+		{"AdjustSaturation", func(img image.Image) *image.NRGBA { return AdjustSaturation(img, 40) }},
+		{"AdjustHue", func(img image.Image) *image.NRGBA { return AdjustHue(img, 75) }},
+	} {
+		got, want := op.fn(img), op.fn(pixels)
+		if got.Rect != want.Rect || !bytes.Equal(got.Pix, want.Pix) {
+			t.Errorf("%s: paletted %v %v, per pixel %v %v", op.name, got.Rect, got.Pix, want.Rect, want.Pix)
+		}
+	}
+}
 
 func TestGrayscale(t *testing.T) {
 	testCases := []struct {
