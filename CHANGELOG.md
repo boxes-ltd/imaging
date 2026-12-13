@@ -24,6 +24,9 @@ All notable changes to this fork are listed here. The format follows
   memory in proportion to it ([#54](https://github.com/boxes-ltd/imaging/issues/54)). A `Support` that is infinite or
   beyond about 9.2e18 now resamples like one covering the source, where it returned a transparent image
   ([#55](https://github.com/boxes-ltd/imaging/issues/55)); NaN still does.
+- `Resize` and `Fit` on a long, thin source build their filter weights in chunks of about 8 MB instead of all at
+  once. Fitting a 39 KB 1x10000000 PNG into 800x600 held about 520 MB at once and now peaks at about 16 MB. The
+  pixels are unchanged ([#54](https://github.com/boxes-ltd/imaging/issues/54)).
 - `Save` no longer empties an existing file when the encoder rejects the image before writing anything, as PNG and
   TIFF do an empty image and JPEG and GIF one with a side of 65536 or more. It still opens the file first, so a path
   it can't write fails at once, but empties the file only on the first write. An upload could reach this: a 54-byte
