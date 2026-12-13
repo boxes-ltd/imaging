@@ -1077,6 +1077,25 @@ func TestPasteCenter(t *testing.T) {
 	}
 }
 
+// TestOverlayNothingToBlend checks a background pixel stays as it is where neither layer has any alpha to blend.
+func TestOverlayNothingToBlend(t *testing.T) {
+	bg := image.NewNRGBA(image.Rect(0, 0, 2, 1))
+	copy(bg.Pix, []uint8{10, 20, 30, 0, 40, 50, 60, 0})
+	img := image.NewNRGBA(image.Rect(0, 0, 2, 1))
+	copy(img.Pix, []uint8{70, 80, 90, 0, 100, 110, 120, 255})
+	for _, c := range []struct {
+		opacity float64
+		want    []uint8
+	}{
+		{0, []uint8{10, 20, 30, 0, 40, 50, 60, 0}},
+		{0.5, []uint8{10, 20, 30, 0, 100, 110, 120, 127}},
+	} {
+		if got := Overlay(bg, img, image.Pt(0, 0), c.opacity); !bytes.Equal(got.Pix, c.want) {
+			t.Errorf("opacity %v: got %v, want %v", c.opacity, got.Pix, c.want)
+		}
+	}
+}
+
 func TestOverlay(t *testing.T) {
 	testCases := []struct {
 		name string
