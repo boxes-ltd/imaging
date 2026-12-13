@@ -2,6 +2,7 @@ package imaging
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"image"
 	"image/color"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -267,6 +269,8 @@ func TestReadOrientation(t *testing.T) {
 		{"testdata/orientation_6.jpg", 6},
 		{"testdata/orientation_7.jpg", 7},
 		{"testdata/orientation_8.jpg", 8},
+		{"testdata/orientation_6.webp", 6},
+		{"testdata/flowers_small.lossless.webp", 0},
 	}
 	for _, tc := range testCases {
 		f, err := os.Open(tc.path)
@@ -451,7 +455,8 @@ func TestDecodePanicStopsOrientationReader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v := recovered(func() { _, _ = Decode(&panicReader{r: bytes.NewReader(data), n: 64}, AutoOrientation(true)) })
+	// 10 bytes in, the orientation reader is still inside the EXIF header, waiting for more.
+	v := recovered(func() { _, _ = Decode(&panicReader{r: bytes.NewReader(data), n: 10}, AutoOrientation(true)) })
 	if v != "read failed" {
 		t.Fatalf("recovered %v, want the reader's panic", v)
 	}
@@ -463,6 +468,240 @@ func TestDecodePanicStopsOrientationReader(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("a goroutine started by Decode is still running")
+}
+
+func TestReadOrientationWebP(t *testing.T) {
+	data, err := os.ReadFile("testdata/orientation_6.webp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exif := bytes.Index(data, []byte("EXIF"))
+	if exif < 0 || data[15] != 'X' {
+		t.Fatal("fixture is not an extended WebP with an EXIF chunk")
+	}
+	edit := func(f func(b []byte) []byte) []byte { return f(bytes.Clone(data)) }
+	prefixed := edit(func(b []byte) []byte {
+		b = slices.Insert(b, exif+8, []byte("Exif\x00\x00")...)
+		binary.LittleEndian.PutUint32(b[exif+4:], binary.LittleEndian.Uint32(b[exif+4:])+6)
+		binary.LittleEndian.PutUint32(b[4:], binary.LittleEndian.Uint32(b[4:])+6)
+		return b
+	})
+	for _, c := range []struct {
+		name string
+		data []byte
+		want orientation
+	}{
+		{"raw TIFF", data, 6},
+		{"Exif prefix", prefixed, 6},
+		{"odd chunk before EXIF", edit(func(b []byte) []byte {
+			b = slices.Insert(b, exif, []byte("JUNK\x03\x00\x00\x00abc\x00")...)
+			binary.LittleEndian.PutUint32(b[4:], binary.LittleEndian.Uint32(b[4:])+12)
+			return b
+		}), 6},
+		{"EXIF flag clear", edit(func(b []byte) []byte { b[20] &^= 0x08; return b }), 0},
+		{"cut before EXIF", data[:exif], 0},
+		{"not WebP", edit(func(b []byte) []byte { copy(b[8:], "AVI "); return b }), 0},
+		{"EXIF past the RIFF end", edit(func(b []byte) []byte {
+			binary.LittleEndian.PutUint32(b[4:], uint32(exif-8))
+			return b
+		}), 0},
+	} {
+		if got := readOrientation(bytes.NewReader(c.data)); got != c.want {
+			t.Errorf("%s: got orientation %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+// webpWithEXIF wraps an image chunk, header included, in an extended w-by-h WebP ending with an EXIF chunk.
+func webpWithEXIF(img []byte, w, h int, exif []byte) []byte {
+	chunk := func(b []byte, fourcc string, data []byte) []byte {
+		b = binary.LittleEndian.AppendUint32(append(b, fourcc...), uint32(len(data)))
+		b = append(b, data...)
+		if len(data)%2 == 1 {
+			b = append(b, 0)
+		}
+		return b
+	}
+	vp8x := []byte{0x08, 0, 0, 0, byte(w - 1), byte((w - 1) >> 8), 0, byte(h - 1), byte((h - 1) >> 8), 0}
+	body := chunk([]byte("WEBP"), "VP8X", vp8x)
+	body = chunk(append(body, img...), "EXIF", exif)
+	return append(binary.LittleEndian.AppendUint32([]byte("RIFF"), uint32(len(body))), body...)
+}
+
+// trailingEXIFWebP returns a 600x400 lossy WebP whose EXIF, with orientation 6, comes after more image data than the
+// decoder reads ahead, and the offset just past its orientation value.
+func trailingEXIFWebP(t *testing.T) (data []byte, end int) {
+	t.Helper()
+	lossy, err := os.ReadFile("testdata/branches.lossy.webp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oriented, err := os.ReadFile("testdata/orientation_6.webp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exif := bytes.Index(oriented, []byte("EXIF"))
+	size := int(binary.LittleEndian.Uint32(oriented[exif+4:]))
+	data = webpWithEXIF(lossy[12:], 600, 400, oriented[exif+8:exif+8+size])
+	// Tag 0x0112, type, count, then the 2-byte value.
+	tag := bytes.Index(data[len(data)-size:], []byte{0x01, 0x12}) + len(data) - size
+	return data, tag + 10
+}
+
+// TestAutoOrientationWebPStream checks a reader that can't seek still gets the orientation from an EXIF chunk that
+// comes after more image data than the decoder reads ahead.
+func TestAutoOrientationWebPStream(t *testing.T) {
+	data, _ := trailingEXIFWebP(t)
+	for name, r := range map[string]io.Reader{
+		"seekable":  bytes.NewReader(data),
+		"streaming": struct{ io.Reader }{bytes.NewReader(data)},
+	} {
+		img, err := Decode(r, AutoOrientation(true))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := img.Bounds(); got != image.Rect(0, 0, 400, 600) {
+			t.Errorf("%s: bounds %v, want the 600x400 image turned to 400x600", name, got)
+		}
+	}
+}
+
+// stallingReader returns data, then blocks like an open stream with nothing more to send, until unblock is closed.
+type stallingReader struct {
+	data    []byte
+	unblock chan struct{}
+}
+
+func (s *stallingReader) Read(b []byte) (int, error) {
+	if len(s.data) == 0 {
+		<-s.unblock
+		return 0, io.EOF
+	}
+	n := copy(b, s.data)
+	s.data = s.data[n:]
+	return n, nil
+}
+
+// TestAutoOrientationWebPOpenStream checks Decode returns once it has the orientation, even when the stream stays
+// open and its last bytes end exactly at the orientation tag.
+func TestAutoOrientationWebPOpenStream(t *testing.T) {
+	data, end := trailingEXIFWebP(t)
+	if got := decodeStalled(t, data[:end]).Bounds(); got != image.Rect(0, 0, 400, 600) {
+		t.Fatalf("bounds %v, want the 600x400 image turned to 400x600", got)
+	}
+}
+
+// TestAutoOrientationWebPReaderPanic checks a reader that panics once the WebP is decoded, while the orientation
+// reader still reads on, panics in the caller of Decode, where it can be recovered.
+func TestAutoOrientationWebPReaderPanic(t *testing.T) {
+	data, end := trailingEXIFWebP(t)
+	v := recovered(func() { _, _ = Decode(&panicReader{r: bytes.NewReader(data), n: end - 2}, AutoOrientation(true)) })
+	if p, ok := v.(*workerPanic); !ok || p.value != "read failed" {
+		t.Fatalf("recovered %v, want the reader's panic", v)
+	}
+}
+
+// TestAutoOrientationJPEGOpenStream checks the orientation reader of a JPEG on an open stream stops where the image
+// ends, even when its marker walk would run on past it.
+func TestAutoOrientationJPEGOpenStream(t *testing.T) {
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewGray(image.Rect(0, 0, 8, 4)), nil); err != nil {
+		t.Fatal(err)
+	}
+	// A fill byte before the first marker: the decoder skips it, the orientation reader takes FFDB for a 56 KB segment.
+	data := slices.Insert(buf.Bytes(), 2, 0xff)
+	if got := decodeStalled(t, data).Bounds(); got != image.Rect(0, 0, 8, 4) {
+		t.Fatalf("bounds %v, want 8x4", got)
+	}
+}
+
+// decodeStalled decodes data with AutoOrientation from a stream that then stays open, failing if Decode waits on it.
+func decodeStalled(t *testing.T, data []byte) image.Image {
+	t.Helper()
+	r := &stallingReader{data: data, unblock: make(chan struct{})}
+	t.Cleanup(func() { close(r.unblock) })
+
+	type result struct {
+		img image.Image
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		img, err := Decode(r, AutoOrientation(true))
+		done <- result{img, err}
+	}()
+	select {
+	case res := <-done:
+		if res.err != nil {
+			t.Fatal(res.err)
+		}
+		return res.img
+	case <-time.After(5 * time.Second):
+		t.Fatal("Decode still waiting on the open stream")
+		return nil
+	}
+}
+
+// TestReadOrientationStaysInRIFF checks a WebP chunk can't make readOrientation read past the RIFF container.
+func TestReadOrientationStaysInRIFF(t *testing.T) {
+	head := []byte("RIFF\x26\x00\x00\x00WEBP" +
+		"VP8X\x0a\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00" +
+		"EXIF\xff\xff\xff\xff" + // a chunk of nearly 4 GB, far past the container
+		"II\x2a\x00\xf0\xff\xff\xff") // and an IFD offset to match
+	r := &countingReader{r: io.MultiReader(bytes.NewReader(head), zeroReader{})}
+	if got := readOrientation(r); got != orientationUnspecified {
+		t.Fatalf("got orientation %d want unspecified", got)
+	}
+	if r.n > 1<<16 {
+		t.Fatalf("read %d bytes for a RIFF container of %d", r.n, len(head))
+	}
+}
+
+func TestAutoOrientationWebP(t *testing.T) {
+	jpg, err := Open("testdata/orientation_6.jpg", AutoOrientation(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	webp, err := Open("testdata/orientation_6.webp", AutoOrientation(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := webp.Bounds(), jpg.Bounds(); got != want {
+		t.Fatalf("bounds %v, want the JPEG's %v", got, want)
+	}
+}
+
+func TestDecodeWebP(t *testing.T) {
+	want := Clone(testdataFlowersSmallPNG)
+	for _, c := range []struct {
+		file     string
+		lossless bool
+	}{
+		{"testdata/flowers_small.lossless.webp", true},
+		{"testdata/flowers_small.lossy.webp", false},
+	} {
+		img, err := Open(c.file, AutoOrientation(true))
+		if err != nil {
+			t.Fatalf("%s: %v", c.file, err)
+		}
+		got := Clone(img)
+		if got.Rect != want.Rect {
+			t.Fatalf("%s: bounds %v, want %v", c.file, got.Rect, want.Rect)
+		}
+		if c.lossless {
+			if !bytes.Equal(got.Pix, want.Pix) {
+				t.Fatalf("%s: pixels differ from the PNG it was encoded from", c.file)
+			}
+			continue
+		}
+		var diff int
+		for i := range got.Pix {
+			diff += absint(int(got.Pix[i]) - int(want.Pix[i]))
+		}
+		if mean := float64(diff) / float64(len(got.Pix)); mean > 8 {
+			t.Fatalf("%s: mean difference %.1f from the PNG, want at most 8", c.file, mean)
+		}
+	}
 }
 
 func TestAutoOrientation(t *testing.T) {
