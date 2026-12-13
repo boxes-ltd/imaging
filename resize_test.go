@@ -1214,19 +1214,22 @@ func TestResizeChunkedWeightsMatch(t *testing.T) {
 		{"Fill BottomRight", fillAt(BottomRight)},
 		{"Thumbnail", Thumbnail},
 	}
-	defer func(b int) { weightBudget = b }(weightBudget)
-	for _, src := range sources {
-		for _, f := range filters {
-			for _, sz := range sizes {
-				for _, op := range ops {
-					weightBudget = 1 << 20
-					want := op.fn(src.img, sz[0], sz[1], f)
-					for _, budget := range []int{1, 40} {
-						weightBudget = budget
-						got := op.fn(src.img, sz[0], sz[1], f)
-						if got.Rect != want.Rect || !bytes.Equal(got.Pix, want.Pix) {
-							t.Fatalf("%s %s %dx%d, support %v, budget %d: differs from one chunk",
-								op.name, src.name, sz[0], sz[1], f.Support, budget)
+	defer func(b int, o passOrder) { weightBudget, resizePassOrder = b, o }(weightBudget, resizePassOrder)
+	for _, order := range []passOrder{horizontalFirst, verticalFirst} {
+		resizePassOrder = order
+		for _, src := range sources {
+			for _, f := range filters {
+				for _, sz := range sizes {
+					for _, op := range ops {
+						weightBudget = 1 << 20
+						want := op.fn(src.img, sz[0], sz[1], f)
+						for _, budget := range []int{1, 40} {
+							weightBudget = budget
+							got := op.fn(src.img, sz[0], sz[1], f)
+							if got.Rect != want.Rect || !bytes.Equal(got.Pix, want.Pix) {
+								t.Fatalf("order %d, %s %s %dx%d, support %v, budget %d: differs from one chunk",
+									order, op.name, src.name, sz[0], sz[1], f.Support, budget)
+							}
 						}
 					}
 				}
@@ -1273,6 +1276,80 @@ func TestResizeVerticalWindowChunks(t *testing.T) {
 						t.Fatalf("%s to height %d, budget %d: row %d differs", src.name, height, budget, y)
 					}
 				}
+			}
+		}
+	}
+}
+
+func TestResizePassOrderMemory(t *testing.T) {
+	tall := image.NewGray(image.Rect(0, 0, 1, 100_000))
+	narrow := image.NewNRGBA(image.Rect(0, 0, 16, 4096))
+	for _, c := range []struct {
+		name string
+		fn   func()
+	}{
+		{"Resize 1x100000 Gray to 800x600", func() { Resize(tall, 800, 600, Lanczos) }},
+		{"Resize 16x4096 NRGBA to 4096x16", func() { Resize(narrow, 4096, 16, Lanczos) }},
+	} {
+		if n := peakHeap(c.fn); n > 16<<20 {
+			t.Errorf("%s: held at peak %d MB, want under 16 MB", c.name, n>>20)
+		}
+	}
+}
+
+// resizeReference resizes an opaque image in float64, with no rounding or clamping between the passes.
+func resizeReference(src *image.NRGBA, w, h int, f ResampleFilter) []float64 {
+	wx := precomputeWeights(w, src.Rect.Dx(), 0, w, f)
+	wy := precomputeWeights(h, src.Rect.Dy(), 0, h, f)
+	out := make([]float64, w*h*4)
+	for y := range h {
+		for x := range w {
+			for c := range 3 {
+				var sum float64
+				for j, b := range wy[y].weights {
+					row := src.Pix[(wy[y].start+j)*src.Stride:]
+					for i, a := range wx[x].weights {
+						sum += a * b * float64(row[(wx[x].start+i)*4+c])
+					}
+				}
+				out[(y*w+x)*4+c] = min(max(sum, 0), 255)
+			}
+			out[(y*w+x)*4+3] = 255
+		}
+	}
+	return out
+}
+
+func TestResizeVerticalFirstAccuracy(t *testing.T) {
+	seed := uint32(5)
+	noise := func(w, h int) *image.NRGBA {
+		img := image.NewNRGBA(image.Rect(0, 0, w, h))
+		for i := range img.Pix {
+			seed = seed*1664525 + 1013904223
+			img.Pix[i] = uint8(seed >> 24)
+			if i%4 == 3 {
+				img.Pix[i] = 0xff
+			}
+		}
+		return img
+	}
+	// Each widens and shortens, where filtering rows first clamps the widening's overshoot to 8 bits before the
+	// shortening can average it away.
+	for _, c := range []struct{ sw, sh, w, h int }{{16, 300, 300, 16}, {1, 2000, 400, 30}, {5, 900, 120, 20}} {
+		src := noise(c.sw, c.sh)
+		if !resizeVerticalFirst(c.sw, c.sh, c.w, c.h, Lanczos) {
+			t.Fatalf("%dx%d to %dx%d: filters rows first", c.sw, c.sh, c.w, c.h)
+		}
+		for _, f := range []ResampleFilter{Box, Linear, CatmullRom, Lanczos} {
+			want := resizeReference(src, c.w, c.h, f)
+			got := Resize(src, c.w, c.h, f)
+			worst := 0.0
+			for i := range want {
+				worst = max(worst, math.Abs(float64(got.Pix[i])-want[i]))
+			}
+			if worst > 1.5 {
+				t.Errorf("%dx%d to %dx%d, support %v: up to %.2f from the exact result, want at most 1.5",
+					c.sw, c.sh, c.w, c.h, f.Support, worst)
 			}
 		}
 	}
@@ -1352,7 +1429,7 @@ func TestFillSmallSourceMatchesResizeThenCrop(t *testing.T) {
 		name string
 		f    ResampleFilter
 	}{{"Nearest", NearestNeighbor}, {"Box", Box}, {"Linear", Linear}, {"CatmullRom", CatmullRom}, {"Lanczos", Lanczos}}
-	sizes := [][2]int{{1, 1}, {1, 7}, {7, 1}, {5, 5}, {9, 4}, {4, 9}, {30, 20}, {13, 57}, {120, 3}}
+	sizes := [][2]int{{1, 1}, {1, 7}, {7, 1}, {5, 5}, {9, 4}, {4, 9}, {30, 20}, {13, 57}, {120, 3}, {200, 1}, {1, 200}}
 	for _, src := range sources {
 		for _, f := range filters {
 			for _, a := range anchors {
@@ -1387,20 +1464,25 @@ func TestResizeWindowMatchesCrop(t *testing.T) {
 		rgba.Pix[i], rgba.Pix[i+1], rgba.Pix[i+2], rgba.Pix[i+3] = a/2, a/3, a, a
 	}
 	sources := []image.Image{src, rgba, struct{ image.Image }{src}}
-	sizes := [][2]int{{9, 7}, {9, 12}, {14, 7}, {14, 12}, {4, 3}, {9, 3}, {5, 7}}
+	sizes := [][2]int{{9, 7}, {9, 12}, {14, 7}, {14, 12}, {4, 3}, {9, 3}, {5, 7}, {40, 2}, {2, 40}}
 	filters := []ResampleFilter{NearestNeighbor, Linear, Lanczos}
-	for si, img := range sources {
-		for _, s := range sizes {
-			for fi, f := range filters {
-				full := Resize(img, s[0], s[1], f)
-				for range 12 {
-					x0, y0 := next(s[0]), next(s[1])
-					win := image.Rect(x0, y0, x0+1+next(s[0]-x0), y0+1+next(s[1]-y0))
-					got := resizeWindow(img, s[0], s[1], win, f)
-					want := Crop(full, win)
-					if got.Rect != want.Rect || !bytes.Equal(got.Pix, want.Pix) {
-						t.Fatalf("source %d, %dx%d, filter %d, window %v: differs from cropping the full resize",
-							si, s[0], s[1], fi, win)
+	defer func(o passOrder) { resizePassOrder = o }(resizePassOrder)
+	for _, order := range []passOrder{autoPassOrder, horizontalFirst, verticalFirst} {
+		resizePassOrder = order
+		for si, img := range sources {
+			for _, s := range sizes {
+				for fi, f := range filters {
+					full := Resize(img, s[0], s[1], f)
+					for range 12 {
+						x0, y0 := next(s[0]), next(s[1])
+						win := image.Rect(x0, y0, x0+1+next(s[0]-x0), y0+1+next(s[1]-y0))
+						got := resizeWindow(img, s[0], s[1], win, f)
+						// With fused multiply-add a window can take the other resample path from the whole resize,
+						// which rounds differently.
+						if want := Crop(full, win); !compareNRGBAGolden(got, want) {
+							t.Fatalf("order %d, source %d, %dx%d, filter %d, window %v: differs from the crop",
+								order, si, s[0], s[1], fi, win)
+						}
 					}
 				}
 			}
