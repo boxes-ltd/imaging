@@ -1017,6 +1017,20 @@ func BenchmarkPaste(b *testing.B) {
 	}
 }
 
+// TestPasteOverhanging checks an image that covers the background and overhangs it yields the background's size.
+func TestPasteOverhanging(t *testing.T) {
+	bg := image.NewNRGBA(image.Rect(-2, 3, 8, 13))
+	img := image.NewNRGBA(image.Rect(1, 1, 21, 21))
+	for i := range img.Pix {
+		img.Pix[i] = uint8(i*7 + 3)
+	}
+	got := Paste(bg, img, image.Pt(-7, -2))
+	want := Crop(img, image.Rect(6, 6, 16, 16))
+	if got.Rect != want.Rect || !bytes.Equal(got.Pix, want.Pix) {
+		t.Fatalf("got %v %v, want %v %v", got.Rect, got.Pix, want.Rect, want.Pix)
+	}
+}
+
 func TestPasteCenter(t *testing.T) {
 	testCases := []struct {
 		name string
