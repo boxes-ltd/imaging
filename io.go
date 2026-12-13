@@ -2,6 +2,7 @@ package imaging
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"image"
@@ -12,10 +13,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 
 	"golang.org/x/image/bmp"
 	"golang.org/x/image/tiff"
+	_ "golang.org/x/image/webp" // registers the WebP decoder with image.Decode
 )
 
 type fileSystem interface {
@@ -80,24 +83,58 @@ func Decode(r io.Reader, opts ...DecodeOption) (image.Image, error) {
 
 	var orient orientation
 	pr, pw := io.Pipe()
-	// Also closed if decoding panics, so the orientation reader below still returns.
-	defer func() { _ = pw.Close() }()
-	r = io.TeeReader(r, pw)
+	// Also closed if decoding panics, with an error so the orientation reader below returns without reading on.
+	defer func() { _ = pw.CloseWithError(io.ErrClosedPipe) }()
+	src := r
+	r = io.TeeReader(src, pw)
+	rest := make(chan io.Reader, 1)
 	done := make(chan struct{})
+	var panicked *workerPanic
 	go func() {
-		defer close(done)
-		orient = readOrientation(pr)
+		// Reading on from src can panic in the caller's reader; it's re-raised below, in the caller.
+		defer func() {
+			if v := recover(); v != nil {
+				panicked = &workerPanic{value: v, stack: debug.Stack()}
+			}
+			close(done)
+		}()
+		orient = readOrientation(io.MultiReader(pr, &pendingReader{next: rest}))
 		_, _ = io.Copy(io.Discard, pr)
 	}()
 
-	img, _, err := image.Decode(r)
+	img, format, err := image.Decode(r)
+	if err == nil && format == "webp" {
+		// A WebP keeps its EXIF after the image data, so the orientation reader goes on to read what it needs from src.
+		rest <- src
+	}
+	close(rest)
 	_ = pw.Close()
 	<-done
+	if panicked != nil {
+		panic(panicked)
+	}
 	if err != nil {
 		return nil, err
 	}
 
 	return fixOrientation(img, orient), nil
+}
+
+// pendingReader reads from the reader sent on next, or reports EOF if next is closed without one.
+type pendingReader struct {
+	next <-chan io.Reader
+	r    io.Reader
+}
+
+func (p *pendingReader) Read(b []byte) (int, error) {
+	if p.r == nil {
+		r, ok := <-p.next
+		if !ok {
+			return 0, io.EOF
+		}
+		p.r = r
+	}
+	return p.r.Read(b)
 }
 
 // Open loads an image from file.
@@ -322,18 +359,19 @@ const (
 // orientationUnspecified (0) value.
 func readOrientation(r io.Reader) orientation {
 	const (
-		markerSOI      = 0xffd8
-		markerAPP1     = 0xffe1
-		exifHeader     = 0x45786966
-		byteOrderBE    = 0x4d4d
-		byteOrderLE    = 0x4949
-		orientationTag = 0x0112
+		markerSOI  = 0xffd8
+		markerAPP1 = 0xffe1
+		exifHeader = 0x45786966
+		riffStart  = 0x5249 // "RI", the start of a WebP file's RIFF header
 	)
 
 	// Check if JPEG SOI marker is present.
 	var soi uint16
 	if err := binary.Read(r, binary.BigEndian, &soi); err != nil {
 		return orientationUnspecified
+	}
+	if soi == riffStart {
+		return readWebPOrientation(r)
 	}
 	if soi != markerSOI {
 		return orientationUnspecified // Missing JPEG SOI marker.
@@ -375,6 +413,64 @@ func readOrientation(r io.Reader) orientation {
 	if _, err := io.CopyN(io.Discard, r, 2); err != nil {
 		return orientationUnspecified
 	}
+	return readTIFFOrientation(r)
+}
+
+// readWebPOrientation reads the orientation from the EXIF chunk of a WebP file whose first two bytes are already read.
+func readWebPOrientation(r io.Reader) orientation {
+	const exifFlag = 0x08 // VP8X flag: the file has an EXIF chunk.
+
+	var head [10]byte
+	if _, err := io.ReadFull(r, head[:]); err != nil || string(head[:2]) != "FF" || string(head[6:]) != "WEBP" {
+		return orientationUnspecified
+	}
+	// Never read past the RIFF container, whatever its chunks claim.
+	r = io.LimitReader(r, int64(binary.LittleEndian.Uint32(head[2:6]))-4)
+	for first := true; ; first = false {
+		var chunk [8]byte
+		if _, err := io.ReadFull(r, chunk[:]); err != nil {
+			return orientationUnspecified
+		}
+		size := int64(binary.LittleEndian.Uint32(chunk[4:]))
+		switch {
+		case first:
+			// Only the extended format, which starts with VP8X, can carry EXIF, and it flags whether it does.
+			var flags [1]byte
+			if string(chunk[:4]) != "VP8X" || size < 1 {
+				return orientationUnspecified
+			}
+			if _, err := io.ReadFull(r, flags[:]); err != nil || flags[0]&exifFlag == 0 {
+				return orientationUnspecified
+			}
+			if _, err := io.CopyN(io.Discard, r, size+size&1-1); err != nil {
+				return orientationUnspecified
+			}
+		case string(chunk[:4]) == "EXIF":
+			// The chunk holds TIFF data, which some writers prefix with the JPEG APP1 "Exif\x00\x00" header.
+			exif := io.LimitReader(r, size)
+			var prefix [6]byte
+			if _, err := io.ReadFull(exif, prefix[:]); err != nil {
+				return orientationUnspecified
+			}
+			if string(prefix[:]) != "Exif\x00\x00" {
+				exif = io.MultiReader(bytes.NewReader(prefix[:]), exif)
+			}
+			return readTIFFOrientation(exif)
+		default:
+			if _, err := io.CopyN(io.Discard, r, size+size&1); err != nil {
+				return orientationUnspecified
+			}
+		}
+	}
+}
+
+// readTIFFOrientation reads the orientation tag from EXIF data in TIFF form, starting at its byte order mark.
+func readTIFFOrientation(r io.Reader) orientation {
+	const (
+		byteOrderBE    = 0x4d4d
+		byteOrderLE    = 0x4949
+		orientationTag = 0x0112
+	)
 
 	// Read byte order information.
 	var (
