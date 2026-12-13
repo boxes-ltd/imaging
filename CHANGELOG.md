@@ -7,6 +7,8 @@ All notable changes to this fork are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-13
+
 ### Changed
 
 - The exact-output pins cover arm64 as well as amd64, and CI also tests on macOS arm64
@@ -186,7 +188,8 @@ The fork's first release, built from the original's unreleased main branch.
 - CVE-2023-36308: a crafted TIFF whose pixels index past the end of its palette made operations on it panic. The
   palette is padded to 256 entries, so those pixels read as transparent black.
 
-[Unreleased]: https://github.com/boxes-ltd/imaging/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/boxes-ltd/imaging/compare/v1.8.1...HEAD
+[1.8.1]: https://github.com/boxes-ltd/imaging/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/boxes-ltd/imaging/compare/v1.7.5...v1.8.0
 [1.7.5]: https://github.com/boxes-ltd/imaging/compare/v1.7.4...v1.7.5
 [1.7.4]: https://github.com/boxes-ltd/imaging/compare/v1.7.3...v1.7.4

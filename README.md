@@ -25,10 +25,12 @@ This fork is maintained: dependencies stay current, security fixes land, and eve
 
 ### Performance
 
-Apart from the `Paste` and `Overlay` changes above, which also apply to `PasteCenter` and `OverlayCenter`, every
-operation returns exactly the same pixels as the original repository's latest code, on amd64 at the default
-`GOAMD64` level, checked by `TestPins`. Each figure is from `benchstat` against the code before that change, so two
-figures for the same operation compound.
+Every operation returns exactly the same pixels as the original repository's latest code, on amd64 at the default
+`GOAMD64` level, checked by `TestPins`, with three exceptions: the `Paste` and `Overlay` changes above, which also
+apply to `PasteCenter` and `OverlayCenter`; a resize filter with an infinite or enormous `Support`, which no longer
+returns a transparent image; and a `Resize` that widens a long way while shortening, such as 16x4096 to 4096x16,
+which now filters columns first to save memory. Each figure in the table is from `benchstat` against the code before
+the change in its row, so two figures for the same operation compound.
 
 | Operation | Faster by | Change |
 |-----------|-----------|--------|
