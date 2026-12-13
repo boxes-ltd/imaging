@@ -27,6 +27,11 @@ All notable changes to this fork are listed here. The format follows
 - `Resize` and `Fit` on a long, thin source build their filter weights in chunks of about 8 MB instead of all at
   once. Fitting a 39 KB 1x10000000 PNG into 800x600 held about 520 MB at once and now peaks at about 16 MB. The
   pixels are unchanged ([#54](https://github.com/boxes-ltd/imaging/issues/54)).
+- `Resize` to a shape that widens a long way while shortening, such as 16x4096 to 4096x16 or a 1-pixel-wide image
+  to 800x600, filters columns before rows. Rows first built an intermediate image as wide as the output and as tall
+  as the source, 311 MB at peak for a 1x100000 image. Those resizes' pixels change by up to a few levels, and
+  neither order is closer to an exact resize in general. `Fit`, `Fill`, `Thumbnail` and every other `Resize` keep
+  their order and their pixels ([#54](https://github.com/boxes-ltd/imaging/issues/54)).
 - `Save` no longer empties an existing file when the encoder rejects the image before writing anything, as PNG and
   TIFF do an empty image and JPEG and GIF one with a side of 65536 or more. It still opens the file first, so a path
   it can't write fails at once, but empties the file only on the first write. An upload could reach this: a 54-byte
