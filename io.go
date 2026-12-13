@@ -28,8 +28,37 @@ type fileSystem interface {
 
 type localFS struct{}
 
-func (localFS) Create(name string) (io.WriteCloser, error) { return os.Create(name) }
-func (localFS) Open(name string) (io.ReadCloser, error)    { return os.Open(name) }
+// Create opens name without emptying it, so an image the encoder rejects before writing leaves the file as it was.
+func (localFS) Create(name string) (io.WriteCloser, error) {
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE, 0o666)
+	if err != nil {
+		return nil, err
+	}
+	return &emptyOnWrite{f: f}, nil
+}
+
+func (localFS) Open(name string) (io.ReadCloser, error) { return os.Open(name) }
+
+// emptyOnWrite empties a regular file on the first write.
+type emptyOnWrite struct {
+	f       *os.File
+	written bool
+}
+
+func (e *emptyOnWrite) Write(p []byte) (int, error) {
+	if !e.written {
+		// A pipe or device can't be truncated, and O_TRUNC leaves it alone too.
+		if err := e.f.Truncate(0); err != nil {
+			if fi, serr := e.f.Stat(); serr != nil || fi.Mode().IsRegular() {
+				return 0, err
+			}
+		}
+		e.written = true
+	}
+	return e.f.Write(p)
+}
+
+func (e *emptyOnWrite) Close() error { return e.f.Close() }
 
 var fs fileSystem = localFS{}
 
