@@ -1446,6 +1446,36 @@ func TestFillSmallSourceMatchesResizeThenCrop(t *testing.T) {
 	}
 }
 
+// TestResizeEveryWindowMatchesCrop checks every window of a few resizes against the crop. Fused multiply-add rounds
+// the float and byte rows differently, so this fails on arm64 or GOAMD64=v3 if a window picks its own path.
+func TestResizeEveryWindowMatchesCrop(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(2, 3, 11, 10))
+	seed := uint32(7)
+	for i := range src.Pix {
+		seed = seed*1664525 + 1013904223
+		src.Pix[i] = uint8(int(seed>>8) % 256)
+	}
+	filters := []ResampleFilter{Linear, CatmullRom, Lanczos}
+	for _, s := range [][2]int{{40, 2}, {2, 40}, {14, 12}} {
+		for fi, f := range filters {
+			full := Resize(src, s[0], s[1], f)
+			for y0 := range s[1] {
+				for y1 := y0 + 1; y1 <= s[1]; y1++ {
+					for x0 := range s[0] {
+						for x1 := x0 + 1; x1 <= s[0]; x1++ {
+							win := image.Rect(x0, y0, x1, y1)
+							got := resizeWindow(src, s[0], s[1], win, f)
+							if want := Crop(full, win); !bytes.Equal(got.Pix, want.Pix) {
+								t.Fatalf("%dx%d, filter %d, window %v: differs from the crop", s[0], s[1], fi, win)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 // TestResizeWindowMatchesCrop checks resizeWindow gives exactly the pixels of cropping the full resize, for windows
 // anywhere in it, in every resize path: same size, nearest, horizontal, vertical and both.
 func TestResizeWindowMatchesCrop(t *testing.T) {
@@ -1477,9 +1507,7 @@ func TestResizeWindowMatchesCrop(t *testing.T) {
 						x0, y0 := next(s[0]), next(s[1])
 						win := image.Rect(x0, y0, x0+1+next(s[0]-x0), y0+1+next(s[1]-y0))
 						got := resizeWindow(img, s[0], s[1], win, f)
-						// With fused multiply-add a window can take the other resample path from the whole resize,
-						// which rounds differently.
-						if want := Crop(full, win); !compareNRGBAGolden(got, want) {
+						if want := Crop(full, win); got.Rect != want.Rect || !bytes.Equal(got.Pix, want.Pix) {
 							t.Fatalf("order %d, source %d, %dx%d, filter %d, window %v: differs from the crop",
 								order, si, s[0], s[1], fi, win)
 						}
@@ -1526,7 +1554,8 @@ func TestResizeEmptyWeightsGiveTransparent(t *testing.T) {
 }
 
 // TestResizeFiltersEachRowOnce checks that chunking the vertical weights doesn't run the horizontal pass again over the
-// rows that neighbouring chunks share: the kernel is called as often with one-row chunks as with a single chunk.
+// rows that neighbouring chunks share: the kernel is called as often with one-row chunks as with a single chunk, apart
+// from the calls floatRows may spend counting the taps of a chunked horizontal pass.
 func TestResizeFiltersEachRowOnce(t *testing.T) {
 	src := image.NewNRGBA(image.Rect(0, 0, 10, 3000))
 	for i := range src.Pix {
@@ -1546,8 +1575,9 @@ func TestResizeFiltersEachRowOnce(t *testing.T) {
 	}
 	want, wantImg := count(1 << 20)
 	got, gotImg := count(4)
-	// Finding the rows without the weights trims each output's taps: at most two calls an output.
-	if got < want || got > want+2*10 || !bytes.Equal(gotImg.Pix, wantImg.Pix) {
+	// Finding the rows without the weights trims each output's taps, at most two calls an output, and the float
+	// or byte choice may count a few more.
+	if got < want || got > want+2*10+4 || !bytes.Equal(gotImg.Pix, wantImg.Pix) {
 		t.Fatalf("one-row chunks called the kernel %d times, a single chunk %d", got, want)
 	}
 }
@@ -1574,6 +1604,101 @@ func TestWeightRowSpanMatchesWeights(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+// TestCountTapsMatchesWeights checks countTaps counts exactly the weights precomputeWeights keeps, and that floatRows,
+// which decides the float or byte rows for every window of a pass, makes the choice the whole pass's weights give.
+func TestCountTapsMatchesWeights(t *testing.T) {
+	zeroEdges := ResampleFilter{Support: 2, Kernel: func(x float64) float64 {
+		if x = math.Abs(x); x < 0.5 || x > 1.5 {
+			return 0
+		}
+		return 1.5 - x
+	}}
+	filters := []ResampleFilter{Box, Linear, Hermite, CatmullRom, Lanczos, Gaussian, zeroEdges}
+	sizes := []int{1, 2, 3, 7, 10, 16, 33, 100, 257, 600, 1000, 1500, 3001}
+	for fi, f := range filters {
+		for _, dst := range sizes {
+			for _, src := range sizes {
+				weights := precomputeWeights(dst, src, 0, dst, f)
+				want := tapCount(weights)
+				calls := math.MaxInt
+				if got, ok := countTaps(dst, src, 0, dst, math.MaxInt, &calls, f); !ok || got != want {
+					t.Fatalf("filter %d, %d from %d: counted %d taps, want %d", fi, dst, src, got, want)
+				}
+				for _, w := range [][2]int{{0, 0}, {0, dst}, {dst / 3, dst / 2}, {dst - 1, dst}} {
+					known := tapCount(weights[w[0]:w[1]])
+					if got := floatRows(dst, src, w[0], w[1], known, f); got != (want >= 3*src) {
+						t.Fatalf("filter %d, %d from %d, known %v: floatRows %v, want %v", fi, dst, src, w, got,
+							want >= 3*src)
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestCountTapsExactBudget checks a count finishes with exactly the calls it needs, and not with one fewer.
+func TestCountTapsExactBudget(t *testing.T) {
+	for fi, f := range []ResampleFilter{Box, Linear, Lanczos} {
+		for _, c := range [][2]int{{10, 7}, {7, 10}, {100, 3}, {3, 100}} {
+			all := math.MaxInt
+			want, _ := countTaps(c[0], c[1], 0, c[0], math.MaxInt, &all, f)
+			used := math.MaxInt - all
+			calls := used
+			if got, ok := countTaps(c[0], c[1], 0, c[0], math.MaxInt, &calls, f); !ok || got != want {
+				t.Errorf("filter %d, %d from %d, %d calls: counted %d, %v, want %d, true",
+					fi, c[0], c[1], used, got, ok, want)
+			}
+			calls = used - 1
+			if _, ok := countTaps(c[0], c[1], 0, c[0], math.MaxInt, &calls, f); ok {
+				t.Errorf("filter %d, %d from %d, %d calls: finished one call short", fi, c[0], c[1], used-1)
+			}
+		}
+	}
+}
+
+// TestFloatRowsCallBudget checks floatRows spends at most weightBudget kernel calls beyond the window's own weights,
+// even when an infinite Support makes every output reach across the source, and still chooses right far from the limit.
+func TestFloatRowsCallBudget(t *testing.T) {
+	calls := 0
+	counted := func(k func(float64) float64) ResampleFilter {
+		return ResampleFilter{Support: math.Inf(1), Kernel: func(x float64) float64 {
+			calls++
+			return k(x)
+		}}
+	}
+	gauss := counted(func(x float64) float64 { return math.Exp(-x * x) })
+	// Zero up to far right of each output's centre, so trimming from the left does nearly all the walking.
+	rightTail := counted(func(x float64) float64 {
+		if x > 4000 {
+			return 1
+		}
+		return 0
+	})
+	defer func(b int) { weightBudget = b }(weightBudget)
+	weightBudget = 1 << 16
+	for _, c := range []struct {
+		name          string
+		filter        ResampleFilter
+		width, srcW   int
+		k0            int
+		checkDecision bool
+	}{
+		{"sampled", gauss, 320000, 10000, 0, true},
+		{"counted", gauss, 400, 10000, 399, true},
+		{"right tail", rightTail, 320000, 10000, 0, false},
+	} {
+		first := precomputeWeights(c.width, c.srcW, c.k0, c.k0+1, c.filter)
+		calls = 0
+		got := floatRows(c.width, c.srcW, c.k0, c.k0+1, tapCount(first), c.filter)
+		if c.checkDecision && !got {
+			t.Fatalf("%s: chose byte rows, want float rows", c.name)
+		}
+		if calls > weightBudget {
+			t.Fatalf("%s: called the kernel %d times, want at most %d", c.name, calls, weightBudget)
 		}
 	}
 }
