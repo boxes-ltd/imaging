@@ -83,10 +83,7 @@ func precomputeWeights(dstSize, srcSize, from, to int, filter ResampleFilter) []
 	tmp := make([]float64, 0, (to-from)*int(ru+2)*2)
 
 	for v := from; v < to; v++ {
-		fu := (float64(v)+0.5)*du - 0.5
-
-		begin := max(int(math.Ceil(fu-ru)), 0)
-		end := min(int(math.Floor(fu+ru)), srcSize-1)
+		fu, begin, end := tapSpan(v, du, ru, srcSize)
 
 		// Zero weights inside the span add exactly nothing; leading and trailing ones are trimmed.
 		var sum float64
@@ -223,21 +220,95 @@ func resizeRows(src *scanner, srcW, col0, width, x0, x1, y0, y1 int, filter Resa
 		// Empty weights read no rows, so there is nothing to filter.
 		return dst
 	}
-	// Converting rows to float pays when each source pixel feeds three or more outputs. Fused multiply-add can round
-	// the two paths differently, so a range that fits one chunk chooses as the unchunked pass always has.
 	chunk := weightChunk(width, srcW, filter)
-	if x1-x0 <= chunk {
-		weights := precomputeWeights(width, srcW, x0, x1, filter)
-		resampleRowsHorizontal(dst.Pix, dst.Stride, src, col0, weights, y0, y1, tapCount(weights) >= 3*srcW)
-		return dst
-	}
+	first := precomputeWeights(width, srcW, x0, min(x0+chunk, x1), filter)
+	floats := floatRows(width, srcW, x0, x0+len(first), tapCount(first), filter)
 	for c0 := x0; c0 < x1; c0 += chunk {
-		weights := precomputeWeights(width, srcW, c0, min(c0+chunk, x1), filter)
-		s0, s1 := weightRows(weights)
-		floats := tapCount(weights) >= 3*(s1-s0)
+		weights := first
+		if c0 > x0 {
+			weights = precomputeWeights(width, srcW, c0, min(c0+chunk, x1), filter)
+		}
 		resampleRowsHorizontal(dst.Pix[(c0-x0)*4:], dst.Stride, src, col0, weights, y0, y1, floats)
 	}
 	return dst
+}
+
+// sampledOutputs is how many middle outputs floatRows counts to estimate a wider pass.
+const sampledOutputs = 512
+
+// floatRows reports whether a horizontal pass converts its rows to float, which pays when each source pixel feeds
+// three or more outputs. Fused multiply-add can round the two paths differently, so a window or chunk makes the whole
+// pass's choice: known is the taps of outputs [k0, k1), and the rest are counted. A window into a pass wider than
+// sampledOutputs first estimates it from its middle, and counts only when that lands within a quarter of the limit.
+// Counting stops after weightBudget kernel calls, and then the estimate decides.
+func floatRows(width, srcW, k0, k1, known int, filter ResampleFilter) bool {
+	limit := 3 * srcW
+	if k0 == 0 && k1 == width {
+		return known >= limit
+	}
+	calls := weightBudget
+	est := 0.0
+	if k1 > k0 {
+		est = float64(known) / float64(k1-k0) * float64(width)
+	}
+	if width > sampledOutputs {
+		m := (width - sampledOutputs) / 2
+		sampled, ok := countTaps(width, srcW, m, m+sampledOutputs, math.MaxInt, &calls, filter)
+		if !ok {
+			return est >= float64(limit)
+		}
+		est = float64(sampled) / sampledOutputs * float64(width)
+		if est < 0.75*float64(limit) || est > 1.25*float64(limit) {
+			return est >= float64(limit)
+		}
+	}
+	left, ok := countTaps(width, srcW, 0, k0, limit-known, &calls, filter)
+	if !ok {
+		return est >= float64(limit)
+	}
+	right, ok := countTaps(width, srcW, k1, width, limit-known-left, &calls, filter)
+	if !ok {
+		return est >= float64(limit)
+	}
+	return known+left+right >= limit
+}
+
+// countTaps returns how many weights precomputeWeights keeps for outputs [from, to), stopping once it reaches limit.
+// Each kernel call spends one of calls, and it reports false if it needs one after they run out.
+func countTaps(dstSize, srcSize, from, to, limit int, calls *int, filter ResampleFilter) (int, bool) {
+	du := float64(srcSize) / float64(dstSize)
+	scale := max(du, 1)
+	ru := reach(dstSize, srcSize, filter)
+	taps := 0
+	for v := from; v < to && taps < limit; v++ {
+		fu, begin, end := tapSpan(v, du, ru, srcSize)
+		for ; begin <= end; begin++ {
+			if *calls <= 0 {
+				return taps, false
+			}
+			*calls--
+			if filter.Kernel((float64(begin)-fu)/scale) != 0 {
+				break
+			}
+		}
+		for ; end > begin; end-- {
+			if *calls <= 0 {
+				return taps, false
+			}
+			*calls--
+			if filter.Kernel((float64(end)-fu)/scale) != 0 {
+				break
+			}
+		}
+		taps += max(end-begin+1, 0)
+	}
+	return taps, true
+}
+
+// tapSpan returns output v's centre in source coordinates and the source indices its filter can reach.
+func tapSpan(v int, du, ru float64, srcSize int) (float64, int, int) {
+	fu := (float64(v)+0.5)*du - 0.5
+	return fu, max(int(math.Ceil(fu-ru)), 0), min(int(math.Floor(fu+ru)), srcSize-1)
 }
 
 // tapCount counts the weights in the spans.
@@ -351,9 +422,7 @@ func weightRowSpan(dstSize, srcSize, from, to int, filter ResampleFilter) (int, 
 	ru := reach(dstSize, srcSize, filter)
 	r0, r1 := 0, 0
 	for v := from; v < to; v++ {
-		fu := (float64(v)+0.5)*du - 0.5
-		begin := max(int(math.Ceil(fu-ru)), 0)
-		end := min(int(math.Floor(fu+ru)), srcSize-1)
+		fu, begin, end := tapSpan(v, du, ru, srcSize)
 		for begin <= end && filter.Kernel((float64(begin)-fu)/scale) == 0 {
 			begin++
 		}
