@@ -11,64 +11,55 @@ as an input, and return a new image of `*image.NRGBA` type (32bit RGBA colors, n
 
 ## Changes in this fork
 
-### New Features
+This fork is maintained: dependencies stay current, security fixes land, and every release is listed in the
+[full changelog](CHANGELOG.md).
 
 - Go 1.26 from version 1.8.0 onwards
 - Latest `golang.org/x/image`
 - Decode support for WebP via `golang.org/x/image/webp`, with `AutoOrientation` reading its EXIF orientation
-- A panic on one of an operation's worker goroutines, for example in an `AdjustFunc` callback, reaches the caller
-  where it can be recovered, instead of crashing. It arrives as an error carrying the original value and the stack
-  where it happened; an original error still matches with `errors.Is`
+- A panic on an operation's worker goroutines, for example in an `AdjustFunc` callback, reaches the caller as an
+  error, where it can be recovered, instead of crashing the program
+- Security fixes for CVE-2023-36308 and for the `golang.org/x/image` advisories reachable through `Decode`
+- Bug fixes for `Overlay` on transparent backgrounds, and for a goroutine `Decode` leaked when decoding panicked
+- A behavioural change: `Paste` and `PasteCenter` keep the background's size when the pasted image is larger
 
-### Security fixes
+### Performance
 
-- **CVE-2023-36308**: a crafted TIFF whose pixels index past the end of its palette made every operation on it panic.
-  The palette is padded to 256 entries, so those pixels read as transparent black.
-- **`golang.org/x/image` advisories**: the original depends on a 2019 release with published advisories reachable
-  through `Decode`, including TIFF out-of-memory and BMP panics.
+Apart from the `Paste` and `Overlay` changes above, which also apply to `PasteCenter` and `OverlayCenter`, every
+operation returns exactly the same pixels as the original repository's latest code, on amd64 at the default
+`GOAMD64` level, checked by `TestPins`. Each figure is from `benchstat` against the code before that change, so two
+figures for the same operation compound.
 
-### Bug fixes
+| Operation | Faster by | Change |
+|-----------|-----------|--------|
+| Resize | 3-8% for most resizes, then 16-28% for Lanczos and cubic, 30% for nearest-neighbour upscales | [#30][30], [#32][32] |
+| Fill | 13-45%, with 13-51% less memory | [#32][32] |
+| Blur | 7-12% | [#34][34] |
+| Sharpen | 10-11%, with a third less memory for NRGBA sources | [#34][34] |
+| Convolve | 12-38%, then 22-40% | [#30][30], [#34][34] |
+| AdjustSaturation | 21-27%, then 25-31% | [#30][30], [#35][35] |
+| AdjustHue | 21-27%, then 36-43% (90% for paletted images) | [#30][30], [#35][35] |
+| Grayscale, AdjustContrast, AdjustBrightness, AdjustGamma, AdjustSigmoid | 7-10% | [#35][35] |
+| Invert | 19-35% | [#35][35] |
+| Histogram | 10-12%, then 13-29% | [#30][30], [#35][35] |
+| Rotate270, Transverse | 35% | [#36][36] |
+| FlipH, Rotate180 | 20% | [#36][36] |
+| Transpose, Rotate90 | 11-17% | [#36][36] |
+| Rotate | 13-18% | [#36][36] |
+| Paste | 14% | [#36][36] |
+| Overlay | 20% | [#36][36] |
+| JPEG encoding of translucent images | 25%, with 17 allocations instead of about one per pixel | [#31][31] |
+| Decode with `AutoOrientation`, from a seekable reader | 3-16% | [#31][31] |
 
-- **`Overlay` on transparent backgrounds**: a transparent background pixel lost its colour wherever the overlay was
-  also transparent or the opacity was 0. It is now left unchanged.
-- **`Decode` leaking a goroutine**: with `AutoOrientation`, a panic in the reader or the decoder left the goroutine
-  reading the orientation blocked forever. It now always finishes.
+Lanczos and cubic downscales use 5-11% more memory. Across the whole benchmark suite, the scanning and parallelism
+work made operations 15.5% faster on average, and the resize work 8.7%.
 
-### Behavioural changes
-
-- **`Paste` and `PasteCenter` keep the background's size**: an image that covered the whole background and extended
-  past it came back as a copy of itself, at its own size and ignoring the position. The result is now the background's
-  size, with the pasted image cropped at the given position, as it already was whenever any background stayed visible.
-
-### Performance and code optimisation
-
-Apart from the fixes and the behavioural change above, every operation returns exactly the same pixels as the
-original on amd64 at the default `GOAMD64` level: `TestPins` hashes the output of every operation on every standard
-image type, and each change was measured with `benchstat` against the code before it.
-
-- **Go 1.26**: the `min` and `max` builtins, range over int and `atomic.Int64`. AdjustHue and AdjustSaturation are
-  21-27% faster, Convolve 12-38%, Histogram 10-12% and most resizes 3-8%.
-- **Scanning and parallelism**: faster pixel conversion from YCbCr, RGBA, CMYK, NYCbCrA, Alpha and Alpha16 sources,
-  work handed out with an atomic counter instead of a channel, and opaque RGBA read in place instead of copied. JPEG
-  encoding of translucent images is 25% faster with 17 allocations instead of 243,208, and auto-orienting decodes are
-  3-16% faster. Across the benchmarks, 15.5% faster on average.
-- **Resize and Fill**: the vertical pass reads NRGBA and RGBA sources in place, the horizontal pass converts each
-  source row to float once for cubic and Lanczos filters and for upscales, nearest-neighbour copies repeated rows, and
-  Fill resizes its crop without copying it for the standard image types. Lanczos and cubic resizes are 16-28% faster,
-  Fill 13-45% with 13-51% less memory, and nearest-neighbour upscales 30%; Lanczos and cubic downscales use 5-11% more
-  memory. Across the benchmarks, 8.7% faster on average.
-- **Blur, Sharpen and Convolve**: blur weights are laid out so each pixel's taps are one contiguous run, Sharpen
-  converts its source once and writes into the blurred copy, and Convolve clamps coordinates only near the edges. Blur
-  is 7-12% faster, Sharpen 10-11% with a third less memory for NRGBA sources, and Convolve 22-40%.
-- **Colour adjustments and Histogram**: HSL conversion and Grayscale read precomputed tables, the adjustment curves
-  index theirs without bounds checks, Invert flips two pixels per instruction, Histogram counts into four sets of bins
-  and adds them up, and paletted images are adjusted once per palette colour instead of per pixel. Saturation is
-  25-31% faster, Hue 36-43% (90% for paletted images), Histogram 13-29%, Invert 19-35% and the other adjustments
-  7-10%.
-- **Flips, rotations, Paste and Overlay**: flips swap whole pixels, the 90-degree rotations and transposes work in
-  tiles that read the source by rows, Rotate blends interior pixels inline, and Paste and Overlay build each row in one
-  pass. Rotate270 and Transverse are 35% faster, FlipH and Rotate180 20%, Transpose and Rotate90 11-17%, Rotate
-  13-18%, Paste 14% and Overlay 20%.
+[30]: https://github.com/boxes-ltd/imaging/pull/30
+[31]: https://github.com/boxes-ltd/imaging/pull/31
+[32]: https://github.com/boxes-ltd/imaging/pull/32
+[34]: https://github.com/boxes-ltd/imaging/pull/34
+[35]: https://github.com/boxes-ltd/imaging/pull/35
+[36]: https://github.com/boxes-ltd/imaging/pull/36
 
 ## Installation
 
