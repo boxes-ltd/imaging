@@ -806,3 +806,119 @@ func (s *failingSeeker) Seek(offset int64, whence int) (int64, error) {
 	s.okSeeks--
 	return s.Reader.Seek(offset, whence)
 }
+
+func TestSaveLeavesFileAloneWhenEncodeRejects(t *testing.T) {
+	images := map[string]image.Image{
+		"0x0":     image.NewNRGBA(image.Rect(0, 0, 0, 0)),
+		"0x5":     image.NewNRGBA(image.Rect(0, 0, 0, 5)),
+		"65536x1": image.NewNRGBA(image.Rect(0, 0, 1<<16, 1)),
+		"3x2":     image.NewNRGBA(image.Rect(0, 0, 3, 2)),
+	}
+	old := bytes.Repeat([]byte("old"), 100)
+	for name, img := range images {
+		for _, ext := range []string{"jpg", "png", "gif", "tif", "bmp"} {
+			format, err := FormatFromExtension(ext)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want bytes.Buffer
+			wantErr := Encode(&want, img, format)
+
+			path := filepath.Join(t.TempDir(), "out."+ext)
+			if err := os.WriteFile(path, old, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			err = Save(img, path)
+			got, rerr := os.ReadFile(path)
+			if rerr != nil {
+				t.Fatal(rerr)
+			}
+			if wantErr != nil {
+				if err == nil || err.Error() != wantErr.Error() {
+					t.Errorf("%s %s: got error %v, want %v", name, ext, err, wantErr)
+				}
+				if !bytes.Equal(got, old) {
+					t.Errorf("%s %s: the existing file was changed to %d bytes", name, ext, len(got))
+				}
+				continue
+			}
+			if err != nil || !bytes.Equal(got, want.Bytes()) {
+				t.Errorf("%s %s: got %d bytes and error %v, want %d bytes", name, ext, len(got), err, want.Len())
+			}
+		}
+	}
+}
+
+// pixelReads counts reads of an image's pixels, to tell whether an encoder ran.
+type pixelReads struct {
+	image.Image
+	n int
+}
+
+func (p *pixelReads) At(x, y int) color.Color {
+	p.n++
+	return p.Image.At(x, y)
+}
+
+func TestSaveReturnsCreateErrorBeforeEncoding(t *testing.T) {
+	prevFS := fs
+	fs = badFS{}
+	defer func() { fs = prevFS }()
+	for _, ext := range []string{"jpg", "png", "gif", "tif", "bmp"} {
+		img := &pixelReads{Image: image.NewNRGBA(image.Rect(0, 0, 64, 64))}
+		if err := Save(img, "test."+ext); !errors.Is(err, errCreate) || img.n != 0 {
+			t.Errorf("%s: got error %v after %d pixel reads, want errCreate before any", ext, err, img.n)
+		}
+	}
+}
+
+func TestSaveReturnsCreateErrorForEveryFormat(t *testing.T) {
+	prevFS := fs
+	fs = badFS{}
+	defer func() { fs = prevFS }()
+	img := image.NewNRGBA(image.Rect(0, 0, 3, 2))
+	for _, ext := range []string{"jpg", "png", "gif", "tif", "bmp"} {
+		if err := Save(img, "test."+ext); !errors.Is(err, errCreate) {
+			t.Errorf("%s: got error %v, want errCreate", ext, err)
+		}
+	}
+}
+
+func TestCreateWritesToAPipe(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	e := &emptyOnWrite{f: w}
+	errs := make(chan error, 1)
+	go func() {
+		_, err := e.Write([]byte("abc"))
+		if errc := e.Close(); err == nil {
+			err = errc
+		}
+		errs <- err
+	}()
+	got, rerr := io.ReadAll(r)
+	if err := <-errs; err != nil || rerr != nil || string(got) != "abc" {
+		t.Fatalf("got %q with errors %v and %v, want abc", got, err, rerr)
+	}
+}
+
+func TestCreateReportsTruncateFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.png")
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &emptyOnWrite{f: f}
+	defer func() { _ = e.Close() }()
+	for i := range 2 {
+		if _, err := e.Write([]byte("new")); err == nil {
+			t.Fatalf("write %d: got no error, want the truncate error", i)
+		}
+	}
+}
