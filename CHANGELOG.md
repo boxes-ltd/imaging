@@ -24,6 +24,9 @@ All notable changes to this fork are listed here. The format follows
   memory in proportion to it ([#54](https://github.com/boxes-ltd/imaging/issues/54)). A `Support` that is infinite or
   beyond about 9.2e18 now resamples like one covering the source, where it returned a transparent image
   ([#55](https://github.com/boxes-ltd/imaging/issues/55)); NaN still does.
+- `AutoOrientation`'s documentation says that a WebP is read on past its image to the EXIF chunk, and how to bound
+  the wait when a truncated file arrives on a stream that stays open, with examples for a download and an upload
+  ([#49](https://github.com/boxes-ltd/imaging/issues/49)).
 
 ## [1.8.0] - 2026-12-13
 
