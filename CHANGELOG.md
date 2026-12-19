@@ -7,6 +7,12 @@ All notable changes to this fork are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `AutoOrientation` now finds JPEG EXIF after XMP and marker fill bytes. It reads a single SHORT or LONG
+  orientation value in either byte order and ignores other types and counts
+  ([#50](https://github.com/boxes-ltd/imaging/issues/50)).
+
 ## [1.8.1] - 2026-12-13
 
 ### Changed

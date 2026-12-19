@@ -285,6 +285,74 @@ func TestReadOrientation(t *testing.T) {
 	}
 }
 
+func TestAutoOrientationJPEGSegments(t *testing.T) {
+	data, err := os.ReadFile("testdata/orientation_6.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	xmp := []byte("http://ns.adobe.com/xap/1.0/\x00<x/>")
+	app1 := binary.BigEndian.AppendUint16([]byte{0xff, 0xe1}, uint16(len(xmp)+2))
+	for _, tc := range []struct {
+		name   string
+		prefix []byte
+	}{
+		{"XMP before EXIF", slices.Concat(app1, xmp)},
+		{"short APP1 before EXIF", []byte{0xff, 0xe1, 0, 3, 0}},
+		{"marker fill", []byte{0xff, 0xff, 0xff}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := slices.Concat(data[:2], tc.prefix, data[2:])
+			for _, r := range []io.Reader{bytes.NewReader(src), struct{ io.Reader }{bytes.NewReader(src)}} {
+				img, err := Decode(r, AutoOrientation(true))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := img.Bounds(); got != image.Rect(0, 0, 50, 70) {
+					t.Errorf("%T: bounds = %v, want 50x70", r, got)
+				}
+			}
+		})
+	}
+}
+
+func TestReadTIFFOrientationType(t *testing.T) {
+	for _, order := range []binary.ByteOrder{binary.BigEndian, binary.LittleEndian} {
+		for _, tc := range []struct {
+			typ   uint16
+			count uint32
+			value uint32
+			want  orientation
+		}{
+			{3, 1, 6, 6}, // SHORT
+			{4, 1, 6, 6}, // LONG
+			{2, 1, 6, 0}, // ASCII
+			{3, 0, 6, 0},
+			{3, 2, 6, 0},
+			{4, 1, 1<<16 + 6, 0},
+		} {
+			var data [22]byte
+			copy(data[:], "MM")
+			if order == binary.LittleEndian {
+				copy(data[:], "II")
+			}
+			order.PutUint16(data[2:], 42)
+			order.PutUint32(data[4:], 8)
+			order.PutUint16(data[8:], 1)
+			order.PutUint16(data[10:], 0x0112)
+			order.PutUint16(data[12:], tc.typ)
+			order.PutUint32(data[14:], tc.count)
+			if tc.typ == 4 {
+				order.PutUint32(data[18:], tc.value)
+			} else {
+				order.PutUint16(data[18:], uint16(tc.value))
+			}
+			if got := readTIFFOrientation(bytes.NewReader(data[:])); got != tc.want {
+				t.Errorf("%v type %d count %d value %d: got %d, want %d", order, tc.typ, tc.count, tc.value, got, tc.want)
+			}
+		}
+	}
+}
+
 func TestReadOrientationStaysInAPP1(t *testing.T) {
 	head := []byte{
 		0xff, 0xd8, // SOI
@@ -608,7 +676,7 @@ func TestAutoOrientationJPEGOpenStream(t *testing.T) {
 	if err := jpeg.Encode(&buf, image.NewGray(image.Rect(0, 0, 8, 4)), nil); err != nil {
 		t.Fatal(err)
 	}
-	// A fill byte before the first marker: the decoder skips it, the orientation reader takes FFDB for a 56 KB segment.
+	// A fill byte before the first marker must not turn it into a 56 KB segment.
 	data := slices.Insert(buf.Bytes(), 2, 0xff)
 	if got := decodeStalled(t, data).Bounds(); got != image.Rect(0, 0, 8, 4) {
 		t.Fatalf("bounds %v, want 8x4", got)
