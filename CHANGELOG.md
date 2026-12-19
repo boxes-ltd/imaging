@@ -7,6 +7,12 @@ All notable changes to this fork are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `New` now panics in `image.NewNRGBA` for every fill colour when the pixel buffer size overflows `int`.
+  Previously a non-transparent fill could return an image with an empty pixel buffer and huge bounds
+  ([#43](https://github.com/boxes-ltd/imaging/issues/43)).
+
 ## [1.8.1] - 2026-12-13
 
 ### Changed
