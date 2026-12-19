@@ -396,8 +396,10 @@ const (
 func readOrientation(r io.Reader) orientation {
 	const (
 		markerSOI  = 0xffd8
-		markerAPP1 = 0xffe1
-		exifHeader = 0x45786966
+		markerAPP1 = 0xe1
+		markerSOS  = 0xda
+		markerEOI  = 0xd9
+		exifHeader = "Exif\x00\x00"
 		riffStart  = 0x5249 // "RI", the start of a WebP file's RIFF header
 	)
 
@@ -413,43 +415,39 @@ func readOrientation(r io.Reader) orientation {
 		return orientationUnspecified // Missing JPEG SOI marker.
 	}
 
-	// Find JPEG APP1 marker.
+	// Find the EXIF APP1 segment before the first scan.
+	var marker [2]byte
 	for {
-		var marker, size uint16
-		if err := binary.Read(r, binary.BigEndian, &marker); err != nil {
+		if _, err := io.ReadFull(r, marker[:]); err != nil || marker[0] != 0xff {
 			return orientationUnspecified
 		}
-		if err := binary.Read(r, binary.BigEndian, &size); err != nil {
+		for marker[1] == 0xff { // Skip fill bytes.
+			if _, err := io.ReadFull(r, marker[1:]); err != nil {
+				return orientationUnspecified
+			}
+		}
+		if marker[1] == markerSOS || marker[1] == markerEOI {
 			return orientationUnspecified
 		}
-		if marker>>8 != 0xff {
-			return orientationUnspecified // Invalid JPEG marker.
-		}
-		if size < 2 {
+		var size uint16
+		if err := binary.Read(r, binary.BigEndian, &size); err != nil || size < 2 {
 			return orientationUnspecified // Invalid block size.
 		}
-		if marker == markerAPP1 {
-			// EXIF lives inside the APP1 block; never read past it, whatever its offsets say.
-			r = io.LimitReader(r, int64(size-2))
-			break
+		remaining := int64(size - 2)
+		if marker[1] == markerAPP1 && remaining >= int64(len(exifHeader)) {
+			var header [len(exifHeader)]byte
+			if _, err := io.ReadFull(r, header[:]); err != nil {
+				return orientationUnspecified
+			}
+			remaining -= int64(len(header))
+			if string(header[:]) == exifHeader {
+				return readTIFFOrientation(io.LimitReader(r, remaining))
+			}
 		}
-		if _, err := io.CopyN(io.Discard, r, int64(size-2)); err != nil {
+		if _, err := io.CopyN(io.Discard, r, remaining); err != nil {
 			return orientationUnspecified
 		}
 	}
-
-	// Check if EXIF header is present.
-	var header uint32
-	if err := binary.Read(r, binary.BigEndian, &header); err != nil {
-		return orientationUnspecified
-	}
-	if header != exifHeader {
-		return orientationUnspecified
-	}
-	if _, err := io.CopyN(io.Discard, r, 2); err != nil {
-		return orientationUnspecified
-	}
-	return readTIFFOrientation(r)
 }
 
 // readWebPOrientation reads the orientation from the EXIF chunk of a WebP file whose first two bytes are already read.
@@ -558,11 +556,23 @@ func readTIFFOrientation(r io.Reader) orientation {
 			}
 			continue
 		}
-		if _, err := io.CopyN(io.Discard, r, 6); err != nil {
+		var entry [6]byte
+		if _, err := io.ReadFull(r, entry[:]); err != nil || byteOrder.Uint32(entry[2:]) != 1 {
 			return orientationUnspecified
 		}
-		var val uint16
-		if err := binary.Read(r, byteOrder, &val); err != nil {
+		var val uint32
+		switch byteOrder.Uint16(entry[:2]) {
+		case 3: // SHORT
+			var short uint16
+			if err := binary.Read(r, byteOrder, &short); err != nil {
+				return orientationUnspecified
+			}
+			val = uint32(short)
+		case 4: // LONG
+			if err := binary.Read(r, byteOrder, &val); err != nil {
+				return orientationUnspecified
+			}
+		default:
 			return orientationUnspecified
 		}
 		if val < 1 || val > 8 {
