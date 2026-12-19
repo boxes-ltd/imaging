@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"image"
 	"image/color"
+	"math"
+	"strconv"
 	"testing"
 )
 
@@ -72,6 +74,31 @@ func TestNew(t *testing.T) {
 				t.Fatalf("got result %#v want %#v", got, want)
 			}
 		})
+	}
+}
+
+func TestNewOverflow(t *testing.T) {
+	side := 1 << (strconv.IntSize / 2)
+	for _, size := range []image.Point{
+		{X: side, Y: side},           // pixel count wraps to zero
+		{X: side, Y: side / 2},       // pixel count wraps below zero
+		{X: math.MaxInt/4 + 1, Y: 1}, // only the byte count overflows
+	} {
+		want := recovered(func() { image.NewNRGBA(image.Rectangle{Max: size}) })
+		for _, fill := range []color.Color{color.Transparent, color.White, color.NRGBA{1, 2, 3, 4}} {
+			got := recovered(func() { New(size.X, size.Y, fill) })
+			if got == nil || got != want {
+				t.Errorf("New(%d, %d, %v) panic = %v, want %v", size.X, size.Y, fill, got, want)
+			}
+		}
+	}
+}
+
+func TestNewNonPositiveDimensions(t *testing.T) {
+	for _, size := range []image.Point{{X: math.MaxInt}, {Y: math.MaxInt}, {X: -1, Y: 1}, {X: 1, Y: -1}} {
+		if got := New(size.X, size.Y, color.White); !got.Bounds().Empty() || len(got.Pix) != 0 {
+			t.Errorf("New(%d, %d, white) should be empty", size.X, size.Y)
+		}
 	}
 }
 

@@ -4,16 +4,19 @@ import (
 	"bytes"
 	"image"
 	"image/color"
+	"math"
 )
 
 // New creates a new image with the specified width and height, and fills it with the specified color.
+// Like image.NewNRGBA, it panics if the pixel buffer size overflows int.
 func New(width, height int, fillColor color.Color) *image.NRGBA {
 	if width <= 0 || height <= 0 {
 		return &image.NRGBA{}
 	}
 
 	c := color.NRGBAModel.Convert(fillColor).(color.NRGBA)
-	if (c == color.NRGBA{0, 0, 0, 0}) {
+	// Let image.NewNRGBA reject oversized images before width*height can wrap.
+	if (c == color.NRGBA{0, 0, 0, 0}) || width > math.MaxInt/4/height {
 		return image.NewNRGBA(image.Rect(0, 0, width, height))
 	}
 
