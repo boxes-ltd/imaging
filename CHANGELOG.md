@@ -7,6 +7,11 @@ All notable changes to this fork are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Image operations treat inverted source bounds as empty instead of panicking or producing a non-empty image
+  ([#66](https://github.com/boxes-ltd/imaging/issues/66)).
+
 ## [1.8.1] - 2026-12-13
 
 ### Changed

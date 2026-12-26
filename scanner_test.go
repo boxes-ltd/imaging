@@ -1,12 +1,73 @@
 package imaging
 
 import (
+	"bytes"
 	"image"
 	"image/color"
 	"image/color/palette"
 	"image/draw"
 	"testing"
 )
+
+func TestOperationsWithInvertedBounds(t *testing.T) {
+	background := image.NewUniform(color.White)
+	source := image.NewNRGBA(image.Rect(0, 0, 3, 3))
+	source.SetNRGBA(1, 1, color.NRGBA{R: 255, G: 120, A: 224})
+	operations := []struct {
+		name string
+		run  func(image.Image) *image.NRGBA
+	}{
+		{"Clone", Clone},
+		{"Blur", func(img image.Image) *image.NRGBA { return Blur(img, 1) }},
+		{"Convolve3x3", func(img image.Image) *image.NRGBA {
+			return Convolve3x3(img, [9]float64{4: 1}, nil)
+		}},
+		{"FlipH", FlipH},
+		{"Rotate90", Rotate90},
+		{"Resize", func(img image.Image) *image.NRGBA { return Resize(img, 2, 2, Linear) }},
+		{"Paste", func(img image.Image) *image.NRGBA { return Paste(img, source, image.Point{}) }},
+		{"Overlay", func(img image.Image) *image.NRGBA { return Overlay(img, source, image.Point{}, 1) }},
+		{"Rotate", func(img image.Image) *image.NRGBA { return Rotate(img, 45, background.C) }},
+	}
+	for _, bounds := range []image.Rectangle{
+		{Min: image.Pt(-1, 0), Max: image.Pt(-3, 3)},
+		{Min: image.Pt(0, 1), Max: image.Pt(3, -2)},
+		{Min: image.Pt(5, 5), Max: image.Pt(2, 2)},
+	} {
+		t.Run(bounds.String(), func(t *testing.T) {
+			for _, format := range []struct {
+				name string
+				img  image.Image
+			}{
+				{"NRGBA", &image.NRGBA{Rect: bounds}},
+				{"RGBA", &image.RGBA{Rect: bounds}},
+			} {
+				t.Run(format.name, func(t *testing.T) {
+					img := format.img
+					for _, op := range operations {
+						t.Run(op.name, func(t *testing.T) {
+							got := op.run(img)
+							if got.Rect.Dx() != 0 || got.Rect.Dy() != 0 || len(got.Pix) != 0 {
+								t.Errorf("got bounds %v and %d pixel bytes, want 0×0", got.Rect, len(got.Pix))
+							}
+						})
+					}
+					if got := Histogram(img); got != ([256]float64{}) {
+						t.Error("histogram of an empty image should be zero")
+					}
+					for _, result := range []*image.NRGBA{
+						Paste(source, img, image.Pt(1, 1)),
+						Overlay(source, img, image.Pt(1, 1), 1),
+					} {
+						if result.Rect != source.Rect || !bytes.Equal(result.Pix, source.Pix) {
+							t.Error("an empty foreground should preserve the background")
+						}
+					}
+				})
+			}
+		})
+	}
+}
 
 func TestScanner(t *testing.T) {
 	rect := image.Rect(-1, -1, 15, 15)

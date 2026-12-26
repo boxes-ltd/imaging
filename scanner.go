@@ -12,10 +12,11 @@ type scanner struct {
 }
 
 func newScanner(img image.Image) *scanner {
+	size := scanSize(img.Bounds())
 	s := &scanner{
 		image: img,
-		w:     img.Bounds().Dx(),
-		h:     img.Bounds().Dy(),
+		w:     size.X,
+		h:     size.Y,
 	}
 	if img, ok := img.(*image.Paletted); ok {
 		s.palette = make([]color.NRGBA, max(256, len(img.Palette)))
@@ -24,6 +25,14 @@ func newScanner(img image.Image) *scanner {
 		}
 	}
 	return s
+}
+
+// scanSize preserves zero-sized axes but treats inverted bounds as 0x0.
+func scanSize(bounds image.Rectangle) image.Point {
+	if bounds.Max.X < bounds.Min.X || bounds.Max.Y < bounds.Min.Y {
+		return image.Point{}
+	}
+	return bounds.Size()
 }
 
 // scan scans the given rectangular region of the image into dst.

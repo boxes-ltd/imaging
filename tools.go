@@ -134,9 +134,9 @@ func CropCenter(img image.Image, width, height int) *image.NRGBA {
 // Paste pastes the img image to the background image at the specified position and returns the combined image.
 func Paste(background, img image.Image, pos image.Point) *image.NRGBA {
 	bgBounds := background.Bounds()
-	full := image.Rect(0, 0, bgBounds.Dx(), bgBounds.Dy())
+	full := image.Rectangle{Max: scanSize(bgBounds)}
 	pos = pos.Sub(bgBounds.Min)
-	pasteRect := image.Rectangle{Min: pos, Max: pos.Add(img.Bounds().Size())}
+	pasteRect := image.Rectangle{Min: pos, Max: pos.Add(scanSize(img.Bounds()))}
 	interRect := pasteRect.Intersect(full)
 	if interRect.Empty() {
 		return Clone(background)
@@ -199,9 +199,9 @@ func PasteCenter(background, img image.Image) *image.NRGBA {
 func Overlay(background, img image.Image, pos image.Point, opacity float64) *image.NRGBA {
 	opacity = min(max(opacity, 0), 1)
 	bgBounds := background.Bounds()
-	full := image.Rect(0, 0, bgBounds.Dx(), bgBounds.Dy())
+	full := image.Rectangle{Max: scanSize(bgBounds)}
 	pos = pos.Sub(bgBounds.Min)
-	pasteRect := image.Rectangle{Min: pos, Max: pos.Add(img.Bounds().Size())}
+	pasteRect := image.Rectangle{Min: pos, Max: pos.Add(scanSize(img.Bounds()))}
 	interRect := pasteRect.Intersect(full)
 	if interRect.Empty() {
 		return Clone(background)
