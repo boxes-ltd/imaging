@@ -7,7 +7,9 @@ import (
 
 // ConvolveOptions are convolution parameters.
 type ConvolveOptions struct {
-	// If Normalize is true the kernel is normalized before convolution.
+	// Normalize divides the weights by their sum, reversing their signs if the sum is negative.
+	// If the sum is zero within rounding error, it uses the sum of the positive weights instead.
+	// An all-zero kernel is unchanged.
 	Normalize bool
 
 	// If Abs is true the absolute value of each color channel is taken after convolution.
@@ -134,13 +136,16 @@ func normalizeKernel(kernel []float64) {
 			sumpos += kernel[i]
 		}
 	}
+	// Near cancellation, the sum of absolute weights is about twice sumpos.
+	// Allow for rounding in each addition, relative to that scale.
+	const epsilon = 0x1p-52
+	tolerance := float64(len(kernel)) * epsilon * sumpos
+	if sum == 0 || (math.Abs(sum) <= tolerance && !math.IsInf(tolerance, 1)) {
+		sum = sumpos
+	}
 	if sum != 0 {
 		for i := range kernel {
 			kernel[i] /= sum
-		}
-	} else if sumpos != 0 {
-		for i := range kernel {
-			kernel[i] /= sumpos
 		}
 	}
 }

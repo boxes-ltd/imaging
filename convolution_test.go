@@ -235,6 +235,25 @@ func TestConvolve5x5(t *testing.T) {
 	}
 }
 
+func TestConvolve3x3DecimalZeroSum(t *testing.T) {
+	ramp := &image.Gray{
+		Rect:   image.Rect(-4, -1, 4, 0),
+		Stride: 8,
+		Pix:    []uint8{255, 225, 195, 165, 135, 105, 75, 45},
+	}
+	kernel := [9]float64{
+		0, 0, 0,
+		0.1, 0.2, -0.3,
+		0, 0, 0,
+	}
+	got := Convolve3x3(ramp, kernel, &ConvolveOptions{Normalize: true})
+	for x, want := range []uint8{30, 40, 40, 40, 40, 40, 40, 10} {
+		if v := got.NRGBAAt(x, 0).R; v != want {
+			t.Errorf("pixel %d: got %d want %d", x, v, want)
+		}
+	}
+}
+
 func TestNormalizeKernel(t *testing.T) {
 	testCases := []struct {
 		name   string
@@ -279,6 +298,29 @@ func TestNormalizeKernel(t *testing.T) {
 				0.5, 0, -0.5,
 				0, -0.5, 0,
 			},
+		},
+		{
+			name: "decimal zero sum",
+			kernel: []float64{
+				-0.1, -0.1, -0.1,
+				-0.1, 0.8, -0.1,
+				-0.1, -0.1, -0.1,
+			},
+			want: []float64{
+				-0.125, -0.125, -0.125,
+				-0.125, 1, -0.125,
+				-0.125, -0.125, -0.125,
+			},
+		},
+		{
+			name:   "tiny nonzero sum",
+			kernel: []float64{1e-140, -2e-140, 0, 0, 0, 0, 0, 0, 0},
+			want:   []float64{-1, 2, 0, 0, 0, 0, 0, 0, 0},
+		},
+		{
+			name:   "finite sum despite overflowing positive weights",
+			kernel: []float64{1e308, -1e308, 1e308, 0, 0, 0, 0, 0, 0},
+			want:   []float64{1, -1, 1, 0, 0, 0, 0, 0, 0},
 		},
 		{
 			name: "all zero",
