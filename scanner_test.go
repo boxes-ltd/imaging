@@ -8,6 +8,47 @@ import (
 	"testing"
 )
 
+func TestOperationsWithInvertedBounds(t *testing.T) {
+	background := image.NewUniform(color.White)
+	source := image.NewNRGBA(image.Rect(0, 0, 3, 3))
+	operations := []struct {
+		name string
+		run  func(image.Image) *image.NRGBA
+	}{
+		{"Clone", Clone},
+		{"Blur", func(img image.Image) *image.NRGBA { return Blur(img, 1) }},
+		{"Convolve3x3", func(img image.Image) *image.NRGBA {
+			return Convolve3x3(img, [9]float64{4: 1}, nil)
+		}},
+		{"FlipH", FlipH},
+		{"Rotate90", Rotate90},
+		{"Resize", func(img image.Image) *image.NRGBA { return Resize(img, 2, 2, Linear) }},
+		{"Paste", func(img image.Image) *image.NRGBA { return Paste(img, source, image.Point{}) }},
+		{"Overlay", func(img image.Image) *image.NRGBA { return Overlay(img, source, image.Point{}, 1) }},
+		{"Rotate", func(img image.Image) *image.NRGBA { return Rotate(img, 45, background.C) }},
+	}
+	for _, bounds := range []image.Rectangle{
+		{Min: image.Pt(-1, 0), Max: image.Pt(-3, 3)},
+		{Min: image.Pt(0, 1), Max: image.Pt(3, -2)},
+		{Min: image.Pt(5, 5), Max: image.Pt(2, 2)},
+	} {
+		t.Run(bounds.String(), func(t *testing.T) {
+			img := &image.NRGBA{Rect: bounds}
+			for _, op := range operations {
+				t.Run(op.name, func(t *testing.T) {
+					got := op.run(img)
+					if !got.Rect.Empty() || len(got.Pix) != 0 {
+						t.Errorf("got bounds %v and %d pixel bytes, want empty", got.Rect, len(got.Pix))
+					}
+				})
+			}
+			if got := Histogram(img); got != ([256]float64{}) {
+				t.Error("histogram of an empty image should be zero")
+			}
+		})
+	}
+}
+
 func TestScanner(t *testing.T) {
 	rect := image.Rect(-1, -1, 15, 15)
 	colors := palette.Plan9

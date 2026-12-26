@@ -121,10 +121,10 @@ func toNRGBA(img image.Image) *image.NRGBA {
 func nrgbaView(img image.Image) *image.NRGBA {
 	switch img := img.(type) {
 	case *image.NRGBA:
-		return &image.NRGBA{Pix: img.Pix, Stride: img.Stride, Rect: img.Rect.Sub(img.Rect.Min)}
+		return &image.NRGBA{Pix: img.Pix, Stride: img.Stride, Rect: image.Rectangle{Max: scanSize(img.Rect)}}
 	case *image.RGBA:
 		if img.Opaque() {
-			return &image.NRGBA{Pix: img.Pix, Stride: img.Stride, Rect: img.Rect.Sub(img.Rect.Min)}
+			return &image.NRGBA{Pix: img.Pix, Stride: img.Stride, Rect: image.Rectangle{Max: scanSize(img.Rect)}}
 		}
 	}
 	return nil
