@@ -1,6 +1,7 @@
 package imaging
 
 import (
+	"bytes"
 	"image"
 	"image/color"
 	"image/color/palette"
@@ -11,6 +12,7 @@ import (
 func TestOperationsWithInvertedBounds(t *testing.T) {
 	background := image.NewUniform(color.White)
 	source := image.NewNRGBA(image.Rect(0, 0, 3, 3))
+	source.SetNRGBA(1, 1, color.NRGBA{R: 255, G: 120, A: 224})
 	operations := []struct {
 		name string
 		run  func(image.Image) *image.NRGBA
@@ -33,17 +35,35 @@ func TestOperationsWithInvertedBounds(t *testing.T) {
 		{Min: image.Pt(5, 5), Max: image.Pt(2, 2)},
 	} {
 		t.Run(bounds.String(), func(t *testing.T) {
-			img := &image.NRGBA{Rect: bounds}
-			for _, op := range operations {
-				t.Run(op.name, func(t *testing.T) {
-					got := op.run(img)
-					if !got.Rect.Empty() || len(got.Pix) != 0 {
-						t.Errorf("got bounds %v and %d pixel bytes, want empty", got.Rect, len(got.Pix))
+			for _, format := range []struct {
+				name string
+				img  image.Image
+			}{
+				{"NRGBA", &image.NRGBA{Rect: bounds}},
+				{"RGBA", &image.RGBA{Rect: bounds}},
+			} {
+				t.Run(format.name, func(t *testing.T) {
+					img := format.img
+					for _, op := range operations {
+						t.Run(op.name, func(t *testing.T) {
+							got := op.run(img)
+							if got.Rect.Dx() != 0 || got.Rect.Dy() != 0 || len(got.Pix) != 0 {
+								t.Errorf("got bounds %v and %d pixel bytes, want 0×0", got.Rect, len(got.Pix))
+							}
+						})
+					}
+					if got := Histogram(img); got != ([256]float64{}) {
+						t.Error("histogram of an empty image should be zero")
+					}
+					for _, result := range []*image.NRGBA{
+						Paste(source, img, image.Pt(1, 1)),
+						Overlay(source, img, image.Pt(1, 1), 1),
+					} {
+						if result.Rect != source.Rect || !bytes.Equal(result.Pix, source.Pix) {
+							t.Error("an empty foreground should preserve the background")
+						}
 					}
 				})
-			}
-			if got := Histogram(img); got != ([256]float64{}) {
-				t.Error("histogram of an empty image should be zero")
 			}
 		})
 	}
