@@ -7,6 +7,12 @@ All notable changes to this fork are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `Convolve3x3` and `Convolve5x5` with `Normalize` treat sums within rounding error of zero as zero, so decimal
+  edge filters no longer amplify rounding errors and saturate the output
+  ([#59](https://github.com/boxes-ltd/imaging/issues/59)).
+
 ## [1.8.1] - 2026-12-13
 
 ### Changed
