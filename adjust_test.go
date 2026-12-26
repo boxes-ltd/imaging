@@ -1057,6 +1057,27 @@ func TestAdjustSigmoid(t *testing.T) {
 	}
 }
 
+func TestAdjustSigmoidLimits(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(-1, 2, 0, 3))
+	src.SetNRGBA(-1, 2, color.NRGBA{0, 128, 255, 99})
+	for _, tc := range []struct {
+		midpoint, factor float64
+		green            uint8
+	}{
+		{0.5, 1e-16, 128},
+		{0.5, -1e-16, 128},
+		{0.5, -30, 128},
+		{0, -15, 19},
+		{1, -15, 236},
+	} {
+		got := AdjustSigmoid(src, tc.midpoint, tc.factor).NRGBAAt(0, 0)
+		want := color.NRGBA{0, tc.green, 255, 99}
+		if got != want {
+			t.Errorf("midpoint %g, factor %g: got %v, want %v", tc.midpoint, tc.factor, got, want)
+		}
+	}
+}
+
 func BenchmarkAdjustSigmoid(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {

@@ -219,16 +219,16 @@ func AdjustGamma(img image.Image, gamma float64) *image.NRGBA {
 //	dstImage = imaging.AdjustSigmoid(srcImage, 0.5, 3.0) // Increase the contrast.
 //	dstImage = imaging.AdjustSigmoid(srcImage, 0.5, -3.0) // Decrease the contrast.
 func AdjustSigmoid(img image.Image, midpoint, factor float64) *image.NRGBA {
-	if factor == 0 {
+	b := math.Abs(factor)
+	// Both curves round to the identity here. Avoid subtracting nearly equal sigmoid values.
+	if b < 1.0/255 {
 		return Clone(img)
 	}
 
 	var lut [256]uint8
 	a := min(max(midpoint, 0), 1)
-	b := math.Abs(factor)
 	sig0 := sigmoid(a, b, 0)
 	sig1 := sigmoid(a, b, 1)
-	e := 1.0e-6
 
 	if factor > 0 {
 		for i := range 256 {
@@ -238,9 +238,11 @@ func AdjustSigmoid(img image.Image, midpoint, factor float64) *image.NRGBA {
 			lut[i] = clamp(f * 255.0)
 		}
 	} else {
-		for i := range 256 {
+		// The endpoints stay fixed even when sig0 or sig1 rounds to 0 or 1.
+		lut[255] = 255
+		for i := 1; i < 255; i++ {
 			x := float64(i) / 255.0
-			arg := min(max((sig1-sig0)*x+sig0, e), 1.0-e)
+			arg := (sig1-sig0)*x + sig0
 			f := a - math.Log(1.0/arg-1.0)/b
 			lut[i] = clamp(f * 255.0)
 		}
