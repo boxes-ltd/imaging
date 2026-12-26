@@ -7,6 +7,11 @@ All notable changes to this fork are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `AdjustSigmoid` preserves the original colors for factors near zero and keeps black and white unchanged
+  when reducing contrast sharply ([#61](https://github.com/boxes-ltd/imaging/issues/61)).
+
 ## [1.8.1] - 2026-12-13
 
 ### Changed
