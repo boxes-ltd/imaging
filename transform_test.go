@@ -3,6 +3,7 @@ package imaging
 import (
 	"image"
 	"image/color"
+	"math"
 	"testing"
 )
 
@@ -640,6 +641,26 @@ func TestRotate(t *testing.T) {
 				t.Fatalf("got result %#v want %#v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestRotateNonFiniteAngle(t *testing.T) {
+	src := New(8, 6, color.White)
+	for _, angle := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if got := Rotate(src, angle, color.Black); !got.Bounds().Empty() {
+			t.Errorf("Rotate with angle %v returned bounds %v, want empty", angle, got.Bounds())
+		}
+	}
+}
+
+func TestRotateNilBackground(t *testing.T) {
+	src := New(7, 5, color.White)
+	for _, angle := range []float64{0, 45, 90, -30} {
+		got := Rotate(src, angle, nil)
+		want := Rotate(src, angle, color.Transparent)
+		if !compareNRGBA(got, want, 0) {
+			t.Errorf("Rotate with angle %v and nil background differs from transparent", angle)
+		}
 	}
 }
 

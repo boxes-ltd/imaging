@@ -121,10 +121,14 @@ func scatter(dst []uint8, o, step int, line []uint8) {
 	}
 }
 
-// Rotate rotates an image by the given angle counter-clockwise .
-// The angle parameter is the rotation angle in degrees.
-// The bgColor parameter specifies the color of the uncovered zone after the rotation.
+// Rotate rotates an image by the given angle counter-clockwise.
+// The angle is in degrees. A non-finite angle returns an empty image.
+// The background color fills the uncovered area. A nil bgColor means transparent.
 func Rotate(img image.Image, angle float64, bgColor color.Color) *image.NRGBA {
+	if math.IsNaN(angle) || math.IsInf(angle, 0) {
+		return &image.NRGBA{}
+	}
+
 	angle = angle - math.Floor(angle/360)*360
 
 	switch angle {
@@ -153,6 +157,9 @@ func Rotate(img image.Image, angle float64, bgColor color.Color) *image.NRGBA {
 	dstXOff := float64(dstW)/2 - 0.5
 	dstYOff := float64(dstH)/2 - 0.5
 
+	if bgColor == nil {
+		bgColor = color.Transparent
+	}
 	bgColorNRGBA := color.NRGBAModel.Convert(bgColor).(color.NRGBA)
 	sin, cos := math.Sincos(math.Pi * angle / 180)
 
