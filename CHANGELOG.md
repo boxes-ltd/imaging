@@ -7,6 +7,11 @@ All notable changes to this fork are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `Rotate` returns an empty image for a NaN or infinite angle and uses a transparent background when
+  `bgColor` is nil ([#44](https://github.com/boxes-ltd/imaging/issues/44)).
+
 ## [1.8.1] - 2026-12-13
 
 ### Changed
