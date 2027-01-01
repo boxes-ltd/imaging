@@ -117,12 +117,18 @@ func Crop(img image.Image, rect image.Rectangle) *image.NRGBA {
 
 // CropAnchor cuts out a rectangular region with the specified size
 // from the image using the specified anchor point and returns the cropped image.
+// Each dimension is limited to the source size. A non-positive width or height
+// yields an empty image.
 func CropAnchor(img image.Image, width, height int, anchor Anchor) *image.NRGBA {
 	srcBounds := img.Bounds()
+	width = min(width, srcBounds.Dx())
+	height = min(height, srcBounds.Dy())
+	if width <= 0 || height <= 0 {
+		return &image.NRGBA{}
+	}
+
 	pt := anchorPt(srcBounds, width, height, anchor)
-	r := image.Rect(0, 0, width, height).Add(pt)
-	b := srcBounds.Intersect(r)
-	return Crop(img, b)
+	return Crop(img, image.Rect(0, 0, width, height).Add(pt))
 }
 
 // CropCenter cuts out a rectangular region with the specified size
