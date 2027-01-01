@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"image/color"
+	"math"
 	"testing"
 )
 
@@ -829,6 +830,33 @@ func TestCropAnchor(t *testing.T) {
 				t.Fatalf("got result %#v want %#v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCropAnchorSizeLimits(t *testing.T) {
+	img := New(12, 12, color.White)
+	img.Set(5, 6, color.Black)
+	src := img.SubImage(image.Rect(5, 5, 9, 8))
+	want := Clone(src)
+
+	for anchor := Center; anchor <= BottomRight; anchor++ {
+		for _, size := range []image.Point{{-2, 2}, {2, -2}, {-2, -2}, {0, 1}, {1, 0}} {
+			if got := CropAnchor(src, size.X, size.Y, anchor); !got.Rect.Empty() {
+				t.Errorf("anchor %v, size %v: got %v, want empty", anchor, size, got.Rect)
+			}
+		}
+		if got := CropAnchor(src, math.MaxInt, math.MaxInt, anchor); !compareNRGBA(got, want, 0) {
+			t.Errorf("anchor %v: oversized crop did not preserve the source", anchor)
+		}
+	}
+
+	// Clamping one dimension must preserve the requested alignment on the other.
+	got := CropAnchor(src, math.MaxInt, 2, BottomLeft)
+	if !compareNRGBA(got, Crop(src, image.Rect(5, 6, 9, 8)), 0) {
+		t.Error("expected the bottom two rows")
+	}
+	if got := CropCenter(src, -2, -2); !got.Rect.Empty() {
+		t.Errorf("negative center crop: got %v, want empty", got.Rect)
 	}
 }
 
